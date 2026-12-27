@@ -103,6 +103,7 @@ TEST_P(UnpairTest, WorksWithABadConnection) {
       this->run_(5000);
     }
     EXPECT_LT(messages, 30);
+    this->run_(1000);  // It is saved a bit later
     EXPECT_FALSE(this->device_->is_paired());
   }
 }

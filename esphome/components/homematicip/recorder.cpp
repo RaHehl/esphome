@@ -82,6 +82,12 @@ void Recorder::finish() {
   snprintf(line, sizeof(line), "Homematic IP report 1\ntype %" PRIu32 ", firmware %u.%u.%u, mode %02x%02x\n",
            about.type, about.version[0], about.version[1], about.version[2], about.mode[0], about.mode[1]);
   std::string report = line;
+  // Otherwise it would look finished, and nobody could use it
+  if (this->added_ == 0 && this->settings_.empty()) {
+    report += "\nNothing received yet. Check that the device is paired, use it for some minutes, then try again.\n";
+    this->on_report_(report);
+    return;
+  }
   report += "\nmessages: seconds, times, content\n";
   const uint32_t first = this->added_ > MAX_MESSAGES ? this->added_ - MAX_MESSAGES : 0;
   for (uint32_t i = first; i < this->added_; i++) {
@@ -92,9 +98,16 @@ void Recorder::finish() {
     format_hex_to(line + size, sizeof(line) - size, message.bytes.data(), message.size);
     report.append(line).append("\n");
   }
+  if (this->added_ > 0) {
+    // Shows whether the recording is long enough, or starts after a restart
+    snprintf(line, sizeof(line), "%" PRIu32 " end\n", (millis() - this->messages_[first % MAX_MESSAGES].at) / 1000);
+    report += line;
+  }
   report += "\nsettings: channel/list, index and value\n";
   report += std::exchange(this->settings_, {});
-  if (this->position_.channel <= MAX_CHANNEL) {
+  if (!this->can_be_asked()) {
+    report += "not read\n";
+  } else if (this->position_.channel <= MAX_CHANNEL) {
     snprintf(line, sizeof(line), "stopped at channel %u\n", this->position_.channel);
     report += line;
   }
