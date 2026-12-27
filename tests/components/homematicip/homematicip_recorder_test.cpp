@@ -193,6 +193,19 @@ TEST_F(RecorderTest, NeedsToSeeHowTheDeviceIsPaired) {
   EXPECT_EQ(this->radio_.sent.size(), sent);
 }
 
+TEST_F(RecorderTest, MakesTheReportIfTheDeviceIsUnpaired) {
+  this->pair_(this->unknown_);
+  this->device_->create_report();
+  this->run_(500);
+  this->hub_->unpair(1);
+  this->unknown_.report();
+  this->run_(3000);
+  ASSERT_FALSE(this->unknown_.paired);
+  ASSERT_EQ(reports.size(), 1u);
+  EXPECT_TRUE(contains(reports[0], "\nstopped at channel ")) << reports[0];
+  EXPECT_TRUE(contains(this->report_(), "type 258"));
+}
+
 TEST_F(RecorderTest, MakesNoReportOnItsOwn) {
   this->pair_(this->unknown_);
   this->radio_.loss = 1;

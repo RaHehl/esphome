@@ -56,6 +56,7 @@ static constexpr uint32_t QUIET_MS = 90;
 static constexpr uint32_t BUTTON_REPEAT_MS = 10000;
 static constexpr uint32_t PAIRING_DELAY_MS = 170;           // A router repeats a request to be paired in the meantime
 static constexpr uint32_t PAIRING_TIME_MS = 5 * 60 * 1000;  // Devices ask for 3 minutes after a press of their button
+static constexpr uint32_t UNPAIRING_TIME_MS = 1000;         // The device asks to be paired again after 3 seconds
 static constexpr uint32_t ACKNOWLEDGEMENT_TIMEOUT_MS = 150;
 static constexpr uint32_t BUSY_TIMEOUT_MS = 500;
 static constexpr uint32_t ANSWER_TIMEOUT_MS = 2500;
@@ -305,6 +306,13 @@ Frame HomematicIP::make_reply_(Device &device, const Frame &frame) {
     return this->make_counter_(device, COUNTER_REQUEST, frame.counter());
   if (is_counter(frame, COUNTER_REQUEST) && this->prepare_counter_())
     return this->make_counter_(device, COUNTER_REPLY, frame.counter());
+  if (device.is_unpairing_ && this->prepare_counter_()) {
+    // As the acknowledgement, because even a device that sleeps listens for that
+    const uint8_t message[] = {is_ready_to_unpair(frame) ? UNPAIRING_CONFIRMATION : UNPAIRING_REQUEST};
+    Frame reply = this->seal_(device, Content::CONTENT_NETWORK_MANAGEMENT, message);
+    reply.set_acknowledges();
+    return reply;
+  }
   return Frame::acknowledgement(frame);
 }
 
@@ -392,6 +400,17 @@ void HomematicIP::pair(uint32_t number, const std::string &code) {
   this->pairing_ = {.device = *device, .label = *label, .deadline = millis() + PAIRING_TIME_MS};
 }
 
+void HomematicIP::unpair(uint32_t number) {
+  auto *const device = std::ranges::find(this->devices_, this->address_ + number, &Device::address_);
+  if (device == this->devices_.end() || !(*device)->is_paired()) {
+    ESP_LOGE(TAG, "Device %" PRIu32 " is not paired", number);
+    return;
+  }
+  ESP_LOGI(TAG, "Device %" PRIu32 ": will be unpaired when it sends something", number);
+  (*device)->is_unpairing_ = true;
+  (*device)->request_(Task::TASK_STATUS);  // A device that sleeps sends something every few minutes
+}
+
 void HomematicIP::accept_pairing_(const Frame &frame, const PairingRequest &request, uint32_t now) {
   Pairing &pairing = this->pairing_;
   // The device will count from the own counter, which is set to the time first. Saving it takes too long for a reply.
@@ -415,6 +434,8 @@ void HomematicIP::accept_pairing_(const Frame &frame, const PairingRequest &requ
   pairing.device->set_paired_(false);
   pairing.device->publish_contact_(NAN);
   pairing.device->identity_ = {pairing.label.sgtin, false};
+  pairing.device->is_unpairing_ = false;
+  this->cancel_timeout(this->number_(*pairing.device));  // It may be for the device that had this number before
 #ifdef USE_HOMEMATICIP_RECORDER
   if (pairing.device->recorder_ != nullptr)
     pairing.device->recorder_->add_request(request);
@@ -437,6 +458,18 @@ void HomematicIP::receive_from_device_(Device &device, Frame &frame, float rssi,
     this->schedule_reply_(this->make_reply_(device, frame), now + REPLY_DELAY_MS);
   if (repeated)
     return;
+
+  if (device.is_unpairing_ && is_ready_to_unpair(frame)) {
+    if (this->exchange_.device == &device)
+      this->exchange_.device = nullptr;
+    device.requested_ = 0;
+    device.answers_.clear();
+    device.may_be_reset_ = true;
+    // This writes to flash, which would delay the reply
+    this->set_timeout(this->number_(device), UNPAIRING_TIME_MS,
+                      [this, &device]() { this->lose_contact_(device, LOG_STR_LITERAL("unpaired")); });
+    return;
+  }
 
   const auto payload = frame.payload();
   // Its confirmation may be lost, but only a device that accepted the key counts from there
@@ -636,7 +669,7 @@ void HomematicIP::fail_exchange_() {
       // Contact starts again when the device sends something, or with the next command
       device.failures_ = 0;
 #ifdef USE_HOMEMATICIP_RECORDER
-      if (device.recorder_ != nullptr && device.recorder_->is_reading())
+      if (device.recorder_ != nullptr)
         device.recorder_->finish();
 #endif
       if (this->exchange_.step == Step::STEP_ANSWER) {
@@ -673,6 +706,10 @@ void HomematicIP::lose_contact_(Device &device, const char *failure) {
     device.set_paired_(false);
   device.publish_contact_(NAN);
   this->report_failure_(device, failure);
+#ifdef USE_HOMEMATICIP_RECORDER
+  if (device.recorder_ != nullptr)
+    device.recorder_->finish();
+#endif
 }
 
 bool HomematicIP::start_exchange_(uint32_t now) {

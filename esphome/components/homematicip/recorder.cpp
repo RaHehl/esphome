@@ -71,7 +71,8 @@ optional<Recorder::Position> Recorder::add_settings(uint8_t next_index, std::spa
 }
 
 void Recorder::finish() {
-  this->is_reading_ = false;
+  if (!std::exchange(this->is_reading_, false))
+    return;
   char line[32 + 2 * MAX_MESSAGE_SIZE];
   const About &about = this->about_;
   if (about.type == 0) {

@@ -206,6 +206,17 @@ automation.register_apply_action(
 )
 
 automation.register_apply_action(
+    "homematicip.unpair",
+    cv.Schema(
+        {
+            cv.GenerateID(): cv.use_id(HomematicIP),
+            cv.Required(CONF_NUMBER): cv.templatable(cv.int_range(1, MAX_DEVICES)),
+        }
+    ),
+    automation.ApplyCall("unpair({})", ((CONF_NUMBER, cg.uint32),)),
+)
+
+automation.register_apply_action(
     "homematicip.create_report",
     automation.maybe_simple_id({cv.Required(CONF_ID): cv.use_id(UnknownDevice)}),
     automation.ApplyCall("create_report()"),

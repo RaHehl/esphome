@@ -27,11 +27,6 @@ static const std::string QR_CODE_2 = "XX01SG3014F711A000000000000002DLKFFEEDDCCB
 static constexpr uint32_t DEVICE_2 = ACCESS_POINT + 255;
 static constexpr uint32_t UNPAIRED_ADDRESS = 0x1ED165;
 
-/// A frame that also acknowledges the one before it.
-struct AcknowledgingFrame : public Frame {
-  explicit AcknowledgingFrame(const Frame &frame) : Frame(frame) { this->data_[1] |= FLAG_ACKNOWLEDGES; }
-};
-
 struct Radio;
 
 /// Behaves like the devices whose radio traffic was recorded, with their reply times.
@@ -53,11 +48,12 @@ struct FakeDevice {
   void loop(uint32_t now);
   Frame pairing_request() const;
   void receive_pairing(const Frame &frame, uint32_t now);
+  void unpair(const Bytes &message, const Frame &frame, uint32_t now);
   void press(uint8_t button) { this->send(Content::CONTENT_APPLICATION, {0x88, this->sequence++, button, 1}, 0); }
   void send(Content content, const Bytes &payload, uint32_t at);
   // As after a reset by hand
   void forget() {
-    this->paired = this->knows_counter = false;
+    this->paired = this->knows_counter = this->is_ready = false;
     this->address = UNPAIRED_ADDRESS;
     this->send_again = 0;
     this->plan.clear();
@@ -65,7 +61,7 @@ struct FakeDevice {
   /// As recorded: one message to start, one for each byte, and one to store them all.
   void configure(const Bytes &message, uint32_t now);
   /// Acknowledges a message and answers it in the same frame.
-  void answer(const Bytes &message, uint32_t now);
+  void answer(const Bytes &message, uint32_t now, Content content = Content::CONTENT_APPLICATION);
 
   Radio &radio;
   Label label{*Label::parse(QR_CODE)};
@@ -82,6 +78,7 @@ struct FakeDevice {
   uint8_t state_channel{3};
   bool paired{false};
   bool knows_counter{false};
+  bool is_ready{false};  // To be unpaired
   bool refuses{false};
   /// Answers commands without its new state
   bool only_confirms{false};
@@ -199,9 +196,9 @@ inline void FakeDevice::send(Content content, const Bytes &payload, uint32_t at)
   this->radio.waiting.emplace_back(at, to_packet(this->last));
 }
 
-inline void FakeDevice::answer(const Bytes &message, uint32_t now) {
-  this->send(Content::CONTENT_APPLICATION, message, now + 10);
-  this->last = AcknowledgingFrame(this->last);
+inline void FakeDevice::answer(const Bytes &message, uint32_t now, Content content) {
+  this->send(content, message, now + 10);
+  this->last.set_acknowledges();
   this->radio.waiting.back().second = to_packet(this->last);
 }
 
@@ -277,6 +274,20 @@ inline void FakeDevice::receive_pairing(const Frame &frame, uint32_t now) {
   this->send(Content::CONTENT_NETWORK_MANAGEMENT, {0x30}, now + 150);
 }
 
+// As recorded: it asks to be paired again a few seconds later
+inline void FakeDevice::unpair(const Bytes &message, const Frame &frame, uint32_t now) {
+  if (message == Bytes{0xF0}) {
+    this->is_ready = true;
+    this->answer({0xF1}, now, Content::CONTENT_NETWORK_MANAGEMENT);
+    return;
+  }
+  ASSERT_EQ(message, Bytes{0xF2});
+  ASSERT_TRUE(this->is_ready);
+  this->radio.waiting.emplace_back(now + 10, to_packet(Frame::acknowledgement(frame)));
+  this->forget();
+  this->next_request = now + 3500;
+}
+
 inline void FakeDevice::loop(uint32_t now) {
   if (!this->paired) {
     if (this->next_request != 0 && now >= this->next_request) {
@@ -332,6 +343,12 @@ inline void FakeDevice::receive(const Bytes &packet, uint32_t now) {
   const bool is_repeated = frame.counter() == this->other_counter;
   this->repeated += is_repeated;
   this->other_counter = frame.counter();
+  if (frame.acknowledges())
+    this->send_again = 0;
+  if (frame.content() == Content::CONTENT_NETWORK_MANAGEMENT) {
+    this->unpair(payload, frame, now);
+    return;
+  }
   const uint8_t kind = payload[0], number = payload[1];
   const bool is_command = kind == 0x86, is_status_request = kind == 0xA1;
   this->last_number = number;

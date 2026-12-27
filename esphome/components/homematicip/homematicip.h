@@ -179,6 +179,7 @@ class Device {
   bool verified_{false};
   /// Someone asked to be paired as this device. If it was the device, it does not reply at its address any more.
   bool may_be_reset_{false};
+  bool is_unpairing_{false};  // Until it is paired again, as it may miss the last message
   Identity identity_{};
 #ifdef USE_HOMEMATICIP_RECORDER
   Recorder *recorder_{nullptr};
@@ -215,6 +216,9 @@ class HomematicIP final : public Component {
   void dump_config() override;
   /// Lets a device join in the next minutes, with its number in the configuration and the text of its QR code.
   void pair(uint32_t number, const std::string &code);
+  /// Makes a device forget the network key when it sends something the next time, unless this board restarts before. It
+  /// can be paired again, also elsewhere, without being reset by hand.
+  void unpair(uint32_t number);
   /// The airtime of the last hour, in percent of what is allowed.
   float airtime_percent();
 

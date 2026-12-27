@@ -38,7 +38,7 @@ class Recorder final {
   /// Returns what to read next, or nothing if that was all.
   optional<Position> add_settings(uint8_t next_index, std::span<const uint8_t> values);
   bool is_reading() const { return this->is_reading_; }
-  /// Makes the report with what there is.
+  /// Makes the report with what there is, unless that was done already.
   void finish();
 
  protected:
