@@ -4,6 +4,7 @@ import pytest
 
 from esphome import config_validation as cv
 from esphome.components import homematicip
+from esphome.config import Config
 from esphome.core import ID
 import esphome.final_validate as fv
 
@@ -56,5 +57,27 @@ def test_the_packet_interface_must_pass_plain_packets(
             return
         with pytest.raises(cv.Invalid, match=match):
             homematicip.FINAL_VALIDATE_SCHEMA({"packet_interface": ID("link")})
+    finally:
+        fv.full_config.reset(token)
+
+
+@pytest.mark.parametrize("kind", ["relay", "thermostat"])
+def test_an_entity_needs_a_device_of_its_kind(kind: str) -> None:
+    device_id = ID("light", is_declaration=True, type=homematicip.Device)
+    full_config = Config()
+    full_config["homematicip"] = {"devices": [{"id": device_id, "model": MODEL}]}
+    full_config.declare_ids.append((device_id, ["homematicip", "devices", 0, "id"]))
+    token = fv.full_config.set(full_config)
+    try:
+        config = {"homematicip_device_id": ID("light", type=homematicip.Device)}
+        validate = homematicip.final_validate_kind(kind)
+        if kind == "relay":
+            validate(config)
+            return
+        with pytest.raises(
+            cv.Invalid, match="needs a thermostat, but 'bosch-l"
+        ) as error:
+            validate(config)
+        assert error.value.path == ["homematicip_device_id"]
     finally:
         fv.full_config.reset(token)

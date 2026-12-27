@@ -1,0 +1,27 @@
+packages:
+  base: !include test.esp32-idf.yaml
+
+homematicip:
+  devices:
+    - id: homematicip_shutter
+      number: 3
+      model: bosch-shutter-control
+
+cover:
+  - platform: homematicip
+    homematicip_device_id: homematicip_shutter
+    name: Office shutter
+    running_time_down:
+      name: Office shutter running time down
+      initial_value: 17.6
+    running_time_up:
+      name: Office shutter running time up
+      initial_value: 18.1
+    reaction_delay:
+      name: Office shutter reaction delay
+    automatic_reaction:
+      name: Office shutter automatic reaction
+    end_position_detection:
+      name: Office shutter end position detection
+    calibrate:
+      name: Office shutter calibrate

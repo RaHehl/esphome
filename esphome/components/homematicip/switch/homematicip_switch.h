@@ -1,6 +1,6 @@
 #pragma once
 
-#include "esphome/components/homematicip/homematicip.h"
+#include "esphome/components/homematicip/relay.h"
 #include "esphome/components/switch/switch.h"
 
 namespace esphome::homematicip {
@@ -11,25 +11,15 @@ class HomematicIPSwitch final : public switch_::Switch {
   explicit HomematicIPSwitch(Device *device) : device_(device) {}
 
   bool on_status(const Status &status) {
-    auto value = status.find(VALUE_TYPE_BINARY, this->device_->state_channel());
-    if (value.empty())  // The answer to a command has only the other channel
-      value = status.find(VALUE_TYPE_BINARY, this->device_->command_channel());
-    if (value.empty())
+    const auto state = find_relay_state(this->device_, status);
+    if (!state.has_value())
       return false;
-    const bool state = (value[0] & VALUE_ON_MASK) != 0;
-    this->publish_state(state);
-    return status.is_answer && !status.command.empty() && state != (status.command[2] != 0);
+    this->publish_state(*state);
+    return is_command_ignored(status, *state);
   }
 
  protected:
-  static constexpr uint8_t COMMAND_SET_LEVEL = 2;
-  static constexpr uint8_t LEVEL_ON = 200;  // In steps of 0.5 %
-  static constexpr uint8_t VALUE_TYPE_BINARY = 8;
-  static constexpr uint8_t VALUE_ON_MASK = 0xC0;
-
-  void write_state(bool state) override {
-    this->device_->send_command({COMMAND_SET_LEVEL, this->device_->command_channel(), state ? LEVEL_ON : uint8_t{0}});
-  }
+  void write_state(bool state) override { set_relay(this->device_, state); }
 
   Device *const device_;
 };

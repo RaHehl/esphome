@@ -79,6 +79,21 @@ class HomematicIPTest : public AccessPointTest {
     this->run_(wait);
   }
   void pair_() { AccessPointTest::pair_(this->switch_); }
+  void ask_to_be_paired_() {
+    this->switch_.next_request = this->radio_.now + 1;
+    this->run_(15000);
+  }
+  void run_until_paired_() {
+    this->switch_.next_request = this->radio_.now + 1;
+    for (int i = 0; i < 15000 && !this->switch_.paired; i++)
+      this->run_(1);
+  }
+  void expect_switches_(bool on, uint32_t ms = 1000) {
+    this->relay_->control(on);
+    this->run_(ms);
+    EXPECT_EQ(this->switch_.relay, on);
+    EXPECT_EQ(this->relay_->state, on);
+  }
 
   FakeSwitch switch_{this->radio_};
   std::unique_ptr<Device> device_;
@@ -107,10 +122,7 @@ TEST_F(HomematicIPTest, SwitchesOnceAndPublishesWhenConfirmed) {
   this->run_(500);
   EXPECT_TRUE(this->switch_.relay);
   EXPECT_TRUE(this->relay_->state);
-  this->relay_->control(false);
-  this->run_(6000);
-  EXPECT_FALSE(this->switch_.relay);
-  EXPECT_FALSE(this->relay_->state);
+  this->expect_switches_(false, 6000);
   EXPECT_EQ(this->switch_.commands, 2);
 }
 
@@ -254,6 +266,18 @@ TEST_F(HomematicIPTest, TwoEntitiesCanControlOneDevice) {
   EXPECT_EQ(this->lost_commands_(), 0);
 }
 
+TEST_F(HomematicIPTest, AnAutomationCanSendTheNextCommand) {
+  this->pair_();
+  this->relay_->add_on_state_callback([this](bool state) {
+    if (state)
+      this->relay_->control(false);
+  });
+  this->relay_->control(true);
+  this->run_(2000);
+  EXPECT_EQ(this->states_, (std::vector<bool>{false, true, false}));
+  EXPECT_EQ(this->switch_.commands, 2);
+}
+
 // As recorded, the command channel follows the relay, but another program in the device can use it
 TEST_F(HomematicIPTest, TheChannelOfTheRelayCounts) {
   this->pair_();
@@ -321,13 +345,8 @@ TEST_F(HomematicIPTest, ACommandDuringPairingFollowsAfterwards) {
   this->pair_();
   this->switch_.forget();
   this->hub_->pair(1, QR_CODE);
-  this->switch_.next_request = this->radio_.now + 1;
-  while (!this->switch_.paired)
-    this->run_(1);
-  this->relay_->control(true);
-  this->run_(8000);
-  EXPECT_TRUE(this->switch_.relay);
-  EXPECT_TRUE(this->relay_->state);
+  this->run_until_paired_();
+  this->expect_switches_(true, 8000);
 }
 
 // Whether or not commands failed before
@@ -341,9 +360,7 @@ TEST_F(HomematicIPTest, NoCommandIsLostWhilePairing) {
     this->switch_.next_request = 0;
     this->relay_->control(true);
     this->run_(before);
-    this->switch_.next_request = this->radio_.now + 1;
-    while (!this->switch_.paired)
-      this->run_(1);
+    this->run_until_paired_();
     this->relay_->control(true);
     this->run_(8000);
     EXPECT_TRUE(this->switch_.relay) << before << " ms after the first command";
@@ -383,9 +400,7 @@ TEST_F(HomematicIPTest, OnlyTheLastOfSeveralQuickCommandsCounts) {
   this->pair_();
   this->relay_->control(true);
   this->relay_->control(false);
-  this->relay_->control(true);
-  this->run_(1000);
-  EXPECT_TRUE(this->switch_.relay);
+  this->expect_switches_(true);
   EXPECT_EQ(this->switch_.commands, 1);
 }
 
@@ -467,7 +482,7 @@ TEST_F(HomematicIPTest, ARecordedCounterProvesNothing) {
   this->switch_.paired = false;
   this->switch_.next_request = 0;
   for (int i = 0; i < 20; i++) {  // Some collide with frames from the access point
-    this->run_(130);
+    this->run_(700);
     this->radio_.waiting.emplace_back(0, i % 2 == 0 ? this->switch_.counter_reply : recorded);
   }
   EXPECT_TRUE(this->states_.empty());
@@ -498,6 +513,24 @@ TEST_F(HomematicIPTest, KnowsTheStateWhenTheDeviceIsBack) {
   this->run_(2000);
   EXPECT_EQ(this->states_, std::vector<bool>{true});
   EXPECT_EQ(this->switch_.commands, 0);
+}
+
+// It comes back during the last try for a command
+TEST_F(HomematicIPTest, KnowsTheStateOfADeviceThatIsBackAtTheLastMoment) {
+  this->pair_();
+  for (int after = 1200; after < 1800; after += 5) {
+    delay(10 * 60 * 1000);  // For the duty cycle
+    this->switch_.switch_by_hand(false);
+    this->run_(1000);
+    this->switch_.paired = false;  // Out of reach
+    this->switch_.next_request = 0;
+    this->relay_->control(false);
+    this->run_(after);
+    this->switch_.paired = true;
+    this->switch_.switch_by_hand(true);
+    this->run_(5000);
+    EXPECT_EQ(this->relay_->state, this->switch_.relay) << after;
+  }
 }
 
 TEST_F(HomematicIPTest, ACounterIsNeverUsedAgainAfterARestart) {
@@ -541,9 +574,7 @@ TEST_F(HomematicIPTest, TriesToSaveTheCounterAgainAfterAWhile) {
   this->run_(1000);
   EXPECT_FALSE(this->switch_.relay);
   this->run_(10000);
-  this->relay_->control(true);
-  this->run_(1000);
-  EXPECT_TRUE(this->switch_.relay);
+  this->expect_switches_(true);
 }
 
 TEST_F(HomematicIPTest, GivesUpWhenTheChannelStaysBusy) {
@@ -555,9 +586,7 @@ TEST_F(HomematicIPTest, GivesUpWhenTheChannelStaysBusy) {
   this->radio_.jammed = false;
   this->run_(5000);
   EXPECT_FALSE(this->switch_.relay);
-  this->relay_->control(true);
-  this->run_(1000);
-  EXPECT_TRUE(this->switch_.relay);
+  this->expect_switches_(true);
 }
 
 TEST_F(HomematicIPTest, WorksAfterWeeksWithoutAFrame) {
@@ -566,9 +595,7 @@ TEST_F(HomematicIPTest, WorksAfterWeeksWithoutAFrame) {
     delay(24 * 3600 * 1000);
     this->run_(1);
   }
-  this->relay_->control(true);
-  this->run_(1000);
-  EXPECT_TRUE(this->switch_.relay);
+  this->expect_switches_(true);
 }
 
 // The limit of the counters is due to be saved in the last seconds before
@@ -583,9 +610,7 @@ TEST_F(HomematicIPTest, WorksUntilTheMillisecondsOverflow) {
     this->switch_.send(Content::CONTENT_COUNTER, {0, 3, 0, 0, 0, 0}, 0);
     this->run_(100);
   }
-  this->relay_->control(true);
-  this->run_(1000);
-  EXPECT_TRUE(this->switch_.relay);
+  this->expect_switches_(true);
 }
 
 TEST_F(HomematicIPTest, PairsAgainWithAnEarlierClock) {
@@ -596,29 +621,25 @@ TEST_F(HomematicIPTest, PairsAgainWithAnEarlierClock) {
   this->switch_.next_request = this->radio_.now + 1;
   this->run_(20000);
   ASSERT_TRUE(this->switch_.paired);
-  this->relay_->control(true);
-  this->run_(1000);
-  EXPECT_TRUE(this->switch_.relay);
+  this->expect_switches_(true);
 }
 
+// Also if it sends more frames than the access point
 TEST_F(HomematicIPTest, ADeviceNeverCountsFromACounterItUsed) {
-  this->start_();
-  this->run_(5000);
-  delay(100000);  // Not paired at once
   this->pair_();
-  for (int i = 0; i < 20; i++) {
-    this->switch_.switch_by_hand(i % 2 == 0);
-    this->run_(300);
+  for (const bool restarts : {false, true}) {
+    for (int i = 0; i < 40; i++) {
+      this->switch_.switch_by_hand(i % 2 == 0);
+      this->run_(2000);
+    }
+    const uint32_t used = this->switch_.last.counter();
+    this->switch_.forget();
+    if (restarts)
+      this->restart_();
+    this->hub_->pair(1, QR_CODE);
+    this->run_until_paired_();
+    EXPECT_GT(this->switch_.last.counter(), used) << restarts;
   }
-  const uint32_t used = this->switch_.last.counter();
-  this->switch_.forget();
-  this->restart_();
-  this->clock_.timestamp -= 60;
-  this->hub_->pair(1, QR_CODE);
-  this->switch_.next_request = this->radio_.now + 1;
-  while (!this->switch_.paired)
-    this->run_(1);
-  EXPECT_GT(this->switch_.last.counter(), used);
 }
 
 // Each would be answered with a counter of its own, and the limit of the counters is saved to flash
@@ -664,6 +685,13 @@ TEST_F(HomematicIPTest, ACommandDuringTheLastTryOfAnotherIsCarriedOut) {
     this->run_(10000);
     EXPECT_TRUE(this->switch_.relay) << after << " ms after the other";
   }
+}
+
+// As after a power failure
+TEST_F(HomematicIPTest, SwitchesADeviceThatForgotTheCounter) {
+  this->pair_();
+  this->switch_.knows_counter = false;
+  this->expect_switches_(true, 5000);
 }
 
 // The command arrives, but nothing comes back until the access point has given up
@@ -729,16 +757,14 @@ TEST_F(HomematicIPTest, RepliesLeaveAirtimeForCommands) {
 TEST_F(HomematicIPTest, CannotPairADeviceWithAnotherLabelKey) {
   this->start_();
   this->hub_->pair(1, QR_CODE);
-  this->switch_.label_key[0] ^= 1;
-  this->switch_.next_request = 1;
-  this->run_(15000);
+  this->switch_.label.key[0] ^= 1;
+  this->ask_to_be_paired_();
   EXPECT_FALSE(this->switch_.paired);
 }
 
 TEST_F(HomematicIPTest, PairsOnlyWithTheCodeAndInTime) {
   this->start_();
-  this->switch_.next_request = 1;
-  this->run_(15000);
+  this->ask_to_be_paired_();
   EXPECT_FALSE(this->switch_.paired);
   this->hub_->pair(1, "XX01SG3014F711A000000000000002DLK00112233445566778899AABBCCDDEEFF");
   this->run_(15000);
@@ -746,8 +772,7 @@ TEST_F(HomematicIPTest, PairsOnlyWithTheCodeAndInTime) {
   this->switch_.next_request = 0;
   this->hub_->pair(1, QR_CODE);
   this->run_(5 * 60 * 1000 + 100);
-  this->switch_.next_request = 1;
-  this->run_(15000);
+  this->ask_to_be_paired_();
   EXPECT_FALSE(this->switch_.paired);
 }
 
@@ -766,8 +791,7 @@ TEST_F(HomematicIPTest, RefusesATextThatIsNoCode) {
 TEST_F(HomematicIPTest, PairsADeviceAgainOnlyWithItsCode) {
   this->pair_();
   this->switch_.forget();
-  this->switch_.next_request = this->radio_.now + 1;
-  this->run_(15000);
+  this->ask_to_be_paired_();
   EXPECT_FALSE(this->switch_.paired);
   this->hub_->pair(1, QR_CODE);
   this->run_(15000);
@@ -780,17 +804,14 @@ TEST_F(HomematicIPTest, ATypoDoesNotEndThePairing) {
   this->hub_->pair(1, "XX01SG4014F711A0000000000000XXDLK00112233445566778899AABBCCDDEEFF");
   this->hub_->pair(1, "XX01SG3014F711A000000000000001DLK99112233445566778899AABBCCDDEEFX");
   this->hub_->pair(3, QR_CODE_2);  // Not in the configuration
-  this->switch_.next_request = 1;
-  this->run_(15000);
+  this->ask_to_be_paired_();
   EXPECT_TRUE(this->switch_.paired);
 }
 
 TEST_F(HomematicIPTest, ARecordedConfirmationDoesNotEndThePairing) {
   this->start_();
   this->hub_->pair(1, QR_CODE);
-  this->switch_.next_request = 1;
-  while (!this->switch_.paired)
-    this->run_(1);
+  this->run_until_paired_();
   const Bytes confirmation = to_packet(this->switch_.last);
   this->run_(10000);
   this->switch_.forget();
@@ -800,8 +821,7 @@ TEST_F(HomematicIPTest, ARecordedConfirmationDoesNotEndThePairing) {
   this->hub_->pair(1, QR_CODE);
   this->radio_.waiting.emplace_back(0, confirmation);
   this->run_(500);
-  this->switch_.next_request = this->radio_.now + 1;
-  this->run_(15000);
+  this->ask_to_be_paired_();
   EXPECT_TRUE(this->switch_.paired);
 }
 
@@ -809,7 +829,7 @@ TEST_F(HomematicIPTest, DoesNotPairAnotherModel) {
   this->start_();
   this->hub_->pair(1, QR_CODE);
   this->switch_.type = OTHER_TYPE;
-  this->switch_.request_pairing(0);
+  this->radio_.waiting.emplace_back(0, to_packet(this->switch_.pairing_request()));
   this->run_(1000);
   for (const Bytes &packet : this->radio_.sent) {
     Frame frame;
@@ -836,8 +856,7 @@ TEST_F(HomematicIPTest, ACommandIsNotCarriedOutLater) {
   this->relay_->control(true);
   this->run_(10000);
   this->hub_->pair(1, QR_CODE);
-  this->switch_.next_request = 1;
-  this->run_(15000);
+  this->ask_to_be_paired_();
   EXPECT_TRUE(this->switch_.paired);
   EXPECT_EQ(this->switch_.commands, 0);
 }
@@ -849,6 +868,7 @@ TEST_F(HomematicIPTest, ACommandDoesNotWaitForTheTime) {
   this->restart_();
   this->relay_->control(true);
   this->run_(20000);
+  EXPECT_EQ(this->lost_commands_(), 1);
   this->clock_.timestamp = 1800001000;
   this->run_(5000);
   EXPECT_EQ(this->switch_.commands, 0);
@@ -906,7 +926,7 @@ TEST_F(HomematicIPTest, ACommandThatIsNeverConfirmedIsDropped) {
 TEST_F(HomematicIPTest, AnswersMessagesThatAskForIt) {
   this->pair_();
   const uint8_t sequence = this->switch_.sequence++;
-  this->switch_.send(Content::CONTENT_APPLICATION, {0xA3, sequence, 1, 0}, 0);  // What time is it?
+  this->switch_.send(Content::CONTENT_APPLICATION, {0xB0, sequence, 1, 0}, 0);
   this->run_(500);
   EXPECT_EQ(this->switch_.answers, std::vector<uint8_t>{sequence});
 }
@@ -915,17 +935,42 @@ TEST_F(HomematicIPTest, AnswersMessagesThatAskForIt) {
 TEST_F(HomematicIPTest, ALostAnswerIsNoLostDevice) {
   this->pair_();
   const int before = this->switch_.counter_requests;
-  this->switch_.send(Content::CONTENT_APPLICATION, {0xA3, this->switch_.sequence++, 1, 0}, 0);
+  this->switch_.send(Content::CONTENT_APPLICATION, {0xB0, this->switch_.sequence++, 1, 0}, 0);
   while (this->switch_.send_again != 0)
     this->run_(1);
   this->radio_.lose_from_access_point = 1000;
   this->run_(3000);
   EXPECT_TRUE(this->switch_.answers.empty());
   this->radio_.lose_from_access_point = 0;
-  this->relay_->control(true);
-  this->run_(1000);
-  EXPECT_TRUE(this->switch_.relay);
+  this->expect_switches_(true);
   EXPECT_EQ(this->switch_.counter_requests, before);
+}
+
+// December 24, 2026, 15:00:04 is 1A 0C 98 4F 00 04
+TEST_F(HomematicIPTest, TellsTheTime) {
+  const time::ParsedTimezone saved = time::get_global_tz();
+  time::set_global_tz({.std_offset_seconds = -3600});
+  this->pair_();
+  this->clock_.timestamp = 1798120804 - (millis() - this->clock_.started) / 1000;
+  for (const uint8_t type : {0x23, 0xA3}) {
+    this->switch_.time_replies.clear();
+    const uint8_t sequence = this->switch_.sequence++;
+    this->switch_.send(Content::CONTENT_APPLICATION, {type, sequence, 1, 0}, 0);
+    this->run_(500);
+    ASSERT_EQ(this->switch_.time_replies.size(), 1u);
+    const Bytes &reply = this->switch_.time_replies[0];
+    EXPECT_EQ(Bytes(reply.begin(), reply.begin() + 8),
+              (Bytes{uint8_t(type == 0x23 ? 0x23 : 0x63), sequence, 0, 0x1A, 0x0C, 0x98, 0x4F, 0}));
+    EXPECT_NEAR(reply[8], 4, 2);
+  }
+  // Not a wrong one
+  this->switch_.time_replies.clear();
+  this->clock_.timestamp = 0;
+  this->switch_.send(Content::CONTENT_APPLICATION, {0xA3, this->switch_.sequence++, 1, 0}, 0);
+  this->run_(500);
+  EXPECT_TRUE(this->switch_.time_replies.empty());
+  EXPECT_TRUE(this->switch_.answers.empty());
+  time::set_global_tz(saved);
 }
 
 TEST_F(HomematicIPTest, IgnoresAStatusThatIsTooShort) {
@@ -943,9 +988,7 @@ TEST_F(HomematicIPTest, ANewBoardTakesOverTheDevice) {
   this->run_(60000);
   global_preferences->reset();
   this->restart_();
-  this->relay_->control(true);
-  this->run_(1000);
-  EXPECT_TRUE(this->switch_.relay);
+  this->expect_switches_(true);
   this->expect_unique_counters_();
 }
 
@@ -954,8 +997,7 @@ class HomematicIPTwoDevicesTest : public HomematicIPTest {
  protected:
   void create() override {
     HomematicIPTest::create();
-    this->switch_2_.label_key = LABEL_KEY_2;
-    this->switch_2_.sgtin = SGTIN_2;
+    this->switch_2_.label = *Label::parse(QR_CODE_2);
     this->switch_2_.type = OTHER_TYPE;
     this->device_2_ = std::make_unique<Device>(DEVICE_2, OTHER_TYPE, CHANNEL);
     this->relay_2_ = this->make_relay_<1>(this->device_2_.get());

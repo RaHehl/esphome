@@ -22,16 +22,8 @@
 
 namespace esphome::homematicip::testing {
 
-// Made up
-static constexpr Key LABEL_KEY{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
-                               0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF};
-static const char *const QR_CODE = "XX01SG3014F711A000000000000001DLK00112233445566778899AABBCCDDEEFF";
-static constexpr Sgtin SGTIN{0x30, 0x14, 0xF7, 0x11, 0xA0, 0, 0, 0, 0, 0, 0, 1};
 // Another device
-static constexpr Key LABEL_KEY_2{0xFF, 0xEE, 0xDD, 0xCC, 0xBB, 0xAA, 0x99, 0x88,
-                                 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x00};
-static const char *const QR_CODE_2 = "XX01SG3014F711A000000000000002DLKFFEEDDCCBBAA99887766554433221100";
-static constexpr Sgtin SGTIN_2{0x30, 0x14, 0xF7, 0x11, 0xA0, 0, 0, 0, 0, 0, 0, 2};
+static const std::string QR_CODE_2 = "XX01SG3014F711A000000000000002DLKFFEEDDCCBBAA99887766554433221100";
 static constexpr uint32_t DEVICE_2 = ACCESS_POINT + 255;
 static constexpr uint32_t UNPAIRED_ADDRESS = 0x1ED165;
 
@@ -49,6 +41,7 @@ struct FakeDevice {
   /// The flags and values of a status, without its number.
   virtual Bytes status() = 0;
   /// Carries out a command. Returns the flags and values of the answer.
+  /// Without them, the device only confirms it, a bit later.
   virtual Bytes command(const Bytes &command, uint32_t now) = 0;
   virtual void act(uint32_t now) {}
   void report(uint32_t at = 0) {
@@ -58,7 +51,9 @@ struct FakeDevice {
   }
   void receive(const Bytes &packet, uint32_t now);
   void loop(uint32_t now);
-  void request_pairing(uint32_t at);
+  Frame pairing_request() const;
+  void receive_pairing(const Frame &frame, uint32_t now);
+  void press(uint8_t button) { this->send(Content::CONTENT_APPLICATION, {0x88, this->sequence++, button, 1}, 0); }
   void send(Content content, const Bytes &payload, uint32_t at);
   // As after a reset by hand
   void forget() {
@@ -67,12 +62,13 @@ struct FakeDevice {
     this->send_again = 0;
     this->plan.clear();
   }
+  /// As recorded: one message to start, one for each byte, and one to store them all.
+  void configure(const Bytes &message, uint32_t now);
   /// Acknowledges a message and answers it in the same frame.
-  void answer(uint8_t number, Bytes status, uint32_t now);
+  void answer(const Bytes &message, uint32_t now);
 
   Radio &radio;
-  Key label_key{LABEL_KEY};
-  Sgtin sgtin{SGTIN};
+  Label label{*Label::parse(QR_CODE)};
   Key network_key{};
   uint32_t address{UNPAIRED_ADDRESS};
   uint32_t access_point{0};
@@ -96,6 +92,16 @@ struct FakeDevice {
   int repeated{0};
   Bytes counter_reply;
   std::vector<uint8_t> answers;
+  std::vector<uint8_t> links;
+  /// By channel, list and index
+  std::map<std::array<uint8_t, 3>, uint8_t> memory;
+  std::map<std::array<uint8_t, 3>, uint8_t> not_stored;
+  uint8_t list{0};
+  bool is_configured{false};
+  int stored{0};
+  /// Stops to answer at the message with this kind
+  uint8_t deaf_to{0};
+  std::vector<Bytes> time_replies;
   Frame last;
   std::deque<std::pair<uint32_t, Bytes>> plan;
 };
@@ -134,14 +140,12 @@ struct Radio : public packet_interface::PacketInterface {
       this->busy_until = end;
   }
   void step() {
-    for (size_t i = 0; i < this->waiting.size();) {
-      if (this->waiting[i].first <= this->now) {
-        this->transmit(false, this->waiting[i].second);
-        this->waiting.erase(this->waiting.begin() + i);
-      } else {
-        i++;
-      }
-    }
+    std::erase_if(this->waiting, [this](const auto &frame) {
+      if (frame.first > this->now)
+        return false;
+      this->transmit(false, frame.second);
+      return true;
+    });
     while (!this->on_air.empty() && this->is_over(this->on_air.front().end)) {
       const auto frame = this->on_air.front();
       this->on_air.pop_front();
@@ -151,7 +155,9 @@ struct Radio : public packet_interface::PacketInterface {
         for (FakeDevice *device : this->devices)
           device->receive(frame.packet, this->now);
       } else {
-        this->on_receive_from_interface_(packet_interface::PacketBuffer(frame.packet), {});
+        packet_interface::PacketMetaData meta_data;
+        meta_data.rssi = -60;
+        this->on_receive_from_interface_(packet_interface::PacketBuffer(frame.packet), meta_data);
       }
     }
   }
@@ -189,29 +195,81 @@ inline void FakeDevice::send(Content content, const Bytes &payload, uint32_t at)
   this->radio.waiting.emplace_back(at, to_packet(this->last));
 }
 
-inline void FakeDevice::answer(uint8_t number, Bytes status, uint32_t now) {
-  status[0] |= 0x20;
-  status.insert(status.begin(), {0x05, number});
-  this->send(Content::CONTENT_APPLICATION, status, now + 10);
+inline void FakeDevice::answer(const Bytes &message, uint32_t now) {
+  this->send(Content::CONTENT_APPLICATION, message, now + 10);
   this->last = AcknowledgingFrame(this->last);
   this->radio.waiting.back().second = to_packet(this->last);
 }
 
-inline void FakeDevice::request_pairing(uint32_t at) {
+inline void FakeDevice::configure(const Bytes &message, uint32_t now) {
+  const uint8_t channel = message[2], kind = message[3];
+  uint8_t error = this->refuses ? 0x81 : 0;
+  if (kind == this->deaf_to)
+    return;
+  if (kind == 5) {
+    ASSERT_EQ(Bytes(message.begin() + 4, message.begin() + 8), (Bytes{0, 0, 0, 0}));
+    ASSERT_EQ(message.size(), 10u);
+    this->list = message[8];
+    this->not_stored.clear();
+    this->is_configured = true;
+  } else if (kind == 8) {
+    ASSERT_EQ(message.size(), 6u);
+    ASSERT_TRUE(this->is_configured);
+    this->not_stored[{channel, this->list, message[4]}] = message[5];
+  } else if (kind == 6) {
+    ASSERT_EQ(message.size(), 4u);
+    ASSERT_TRUE(this->is_configured);
+    this->is_configured = false;
+    this->stored++;
+    for (const auto &[address, value] : this->not_stored)
+      this->memory[address] = value;
+  } else {
+    ASSERT_EQ(message, (Bytes{0xC1, message[1], channel, 4, 0, 0, 0, 0, message[8], 0}));
+    Bytes reply{0x01, message[1], channel, 0x0B, 0, 0, 0, 0, message[8], 0xFF};
+    for (const auto &[address, value] : this->memory) {
+      if (address[0] == channel && address[1] == message[8])
+        reply.insert(reply.end(), {address[2], value});
+    }
+    this->plan.push_back({now + 60, reply});
+    return;
+  }
+  this->plan.push_back({now + 60, {0x02, message[1], error}});
+}
+
+inline Frame FakeDevice::pairing_request() const {
   Bytes payload{0x10};
-  payload.insert(payload.end(), this->sgtin.begin(), this->sgtin.end());
-  payload.insert(payload.end(), {0, 1});
-  payload.insert(payload.end(), {0, 0, uint8_t(this->type >> 8), uint8_t(this->type)});
+  payload.insert(payload.end(), this->label.sgtin.begin(), this->label.sgtin.end());
+  payload.insert(payload.end(), {0, 1, 0, 0, uint8_t(this->type >> 8), uint8_t(this->type)});
   payload.insert(payload.end(), {1, 22, 8, 0, 3, 0xEA, 2, 23, 0, 9, 9, 9, 9, 1, 2, 3, 4, 5, 6, 7, 8});
-  this->radio.waiting.emplace_back(
-      at, to_packet(Frame::plain(this->address, 0xF00003, Content::CONTENT_NETWORK_MANAGEMENT, payload)));
+  return Frame::plain(this->address, 0xF00003, Content::CONTENT_NETWORK_MANAGEMENT, payload);
+}
+
+inline void FakeDevice::receive_pairing(const Frame &frame, uint32_t now) {
+  const auto accept = frame.payload();
+  ASSERT_EQ(accept.size(), sizeof(PairingAccept));
+  // The other test checks how it is encrypted, so this only makes the same again from the parts that can be read
+  std::array<uint8_t, 12> random;
+  std::copy_n(&accept[10], 8, std::copy_n(&accept[2], 4, random.begin()));
+  const uint32_t new_address = encode_uint24(accept[34], accept[35], accept[36]);
+  const auto new_counter = encode_value<uint32_t>(&accept[37]);
+  const Frame request = this->pairing_request();
+  if (!std::ranges::equal(accept, make_pairing_accept(this->label, *PairingRequest::parse(request), NETWORK_KEY,
+                                                      new_address, new_counter, random)))
+    return;  // The access point does not know the key on the label
+  this->network_key = NETWORK_KEY;
+  this->access_point = frame.source();
+  this->paired = true;
+  this->radio.waiting.emplace_back(now + 10, to_packet(Frame::acknowledgement(frame)));
+  this->address = new_address;
+  this->counter = new_counter;
+  this->send(Content::CONTENT_NETWORK_MANAGEMENT, {0x30}, now + 150);
 }
 
 inline void FakeDevice::loop(uint32_t now) {
   if (!this->paired) {
     if (this->next_request != 0 && now >= this->next_request) {
       this->next_request = now + 10000;
-      this->request_pairing(now);
+      this->radio.waiting.emplace_back(now, to_packet(this->pairing_request()));
     }
     return;
   }
@@ -237,35 +295,7 @@ inline void FakeDevice::receive(const Bytes &packet, uint32_t now) {
     return;
   }
   if (!frame.is_encrypted()) {
-    const auto payload = frame.payload();
-    ASSERT_EQ(payload.size(), 45u);
-    ASSERT_EQ(payload[0], 0x20);
-    ASSERT_EQ(payload[1], 2);
-    // Undo both encryptions. Encrypting twice with the same nonce gives the data back.
-    const auto nonce = [this](std::span<const uint8_t> value) {
-      Nonce result;
-      std::copy_n(value.begin(), 4, std::copy(this->sgtin.begin() + 3, this->sgtin.end(), result.begin()));
-      return result;
-    };
-    Key key;
-    std::copy_n(&payload[18], key.size(), key.begin());
-    encrypt(this->label_key, nonce(payload.subspan(2)), key);
-    Key check = key;
-    if (!std::ranges::equal(encrypt(this->label_key, nonce(payload.subspan(2)), check), payload.subspan(41)))
-      return;  // The access point does not know the key on the label
-    Key one_time_key{1, 2, 3, 4, 5, 6, 7, 8};
-    std::copy_n(&payload[10], 8, &one_time_key[8]);
-    const Bytes own_nonce{0xEA, 2, 23, 0};
-    encrypt(one_time_key, nonce(own_nonce), key);
-    check = key;
-    ASSERT_TRUE(std::ranges::equal(encrypt(one_time_key, nonce(own_nonce), check), payload.subspan(6, 4)));
-    this->network_key = key;
-    this->access_point = frame.source();
-    this->paired = true;
-    this->radio.waiting.emplace_back(now + 10, to_packet(Frame::acknowledgement(frame)));
-    this->address = encode_uint24(payload[34], payload[35], payload[36]);
-    this->counter = encode_uint32(payload[37], payload[38], payload[39], payload[40]);
-    this->send(Content::CONTENT_NETWORK_MANAGEMENT, {0x30}, now + 150);
+    this->receive_pairing(frame, now);
     return;
   }
   if (!this->paired || frame.source() != this->access_point || !frame.decrypt(this->network_key))
@@ -290,43 +320,43 @@ inline void FakeDevice::receive(const Bytes &packet, uint32_t now) {
   const bool is_repeated = frame.counter() == this->other_counter;
   this->repeated += is_repeated;
   this->other_counter = frame.counter();
-  this->last_number = payload[1];
-  if (payload[0] == 0xA1) {
-    ASSERT_EQ(payload, (Bytes{0xA1, payload[1], this->state_channel}));
-  }
-  if (this->only_acknowledges) {
-    this->commands += payload[0] == 0x86;
+  const uint8_t kind = payload[0], number = payload[1];
+  const bool is_command = kind == 0x86, is_status_request = kind == 0xA1;
+  this->last_number = number;
+  const bool will_answer = (is_command || is_status_request) && !this->refuses && !this->only_acknowledges;
+  if (is_repeated || !will_answer)
     this->radio.waiting.emplace_back(now + 10, to_packet(Frame::acknowledgement(frame)));
-    return;
-  }
-  if (payload[0] == 0xA1 && !is_repeated && !this->refuses) {
-    this->answer(payload[1], this->status(), now);
-    return;
-  }
-  if (payload[0] == 0x86 && !is_repeated && this->only_confirms) {
-    this->commands++;
-    this->command(Bytes(payload.begin() + 2, payload.end()), now);
-    this->send(Content::CONTENT_APPLICATION, {0x02, payload[1], 0}, now + 10);
-    this->last = AcknowledgingFrame(this->last);
-    this->radio.waiting.back().second = to_packet(this->last);
-    return;
-  }
-  if (payload[0] == 0x86 && !is_repeated && !this->refuses) {
-    this->commands++;
-    this->answer(payload[1], this->command(Bytes(payload.begin() + 2, payload.end()), now), now);
-    return;
-  }
-  this->radio.waiting.emplace_back(now + 10, to_packet(Frame::acknowledgement(frame)));
   if (is_repeated)
     return;
-  if (payload[0] == 0x86 || payload[0] == 0xA1) {
-    this->commands += payload[0] == 0x86;
-    this->plan.push_back({now + 60, {0x02, payload[1], 0x81}});
-  } else if (payload[0] == 0x02) {
-    ASSERT_EQ(payload, (Bytes{0x02, payload[1], 0}));
-    this->answers.push_back(payload[1]);
-  } else {
-    ADD_FAILURE() << "unknown message " << int(payload[0]);
+  this->commands += is_command;
+  if (will_answer) {
+    if (is_status_request) {
+      ASSERT_EQ(payload, (Bytes{kind, number, this->state_channel}));
+    }
+    Bytes message = is_command ? this->command(Bytes(payload.begin() + 2, payload.end()), now) : this->status();
+    if (message.empty()) {
+      this->radio.waiting.emplace_back(now + 10, to_packet(Frame::acknowledgement(frame)));
+      this->plan.push_back({now + 60, {0x02, number, 0}});
+      return;
+    }
+    message[0] |= 0x20;
+    message.insert(message.begin(), {0x05, number});
+    this->answer(is_command && this->only_confirms ? Bytes{0x02, number, 0} : message, now);
+  } else if (kind == 0x02) {
+    ASSERT_EQ(payload, (Bytes{kind, number, 0}));
+    this->answers.push_back(number);
+  } else if (kind == 0xC1) {
+    this->configure(payload, now);
+  } else if (kind == 0x81) {
+    ASSERT_EQ(Bytes(payload.begin() + 3, payload.end()), (Bytes{1, 0x12, 0x34, 0x56, 0, 0, 0x80}));
+    this->links.push_back(payload[2]);
+    this->plan.push_back({now + 60, {0x02, number, uint8_t(this->refuses ? 0x81 : 0)}});
+  } else if (kind == 0x23 || kind == 0x63) {
+    this->time_replies.push_back(payload);
+  } else if (!is_command && !is_status_request) {
+    ADD_FAILURE() << "unknown message " << int(kind);
+  } else if (this->refuses) {
+    this->plan.push_back({now + 60, {0x02, number, 0x81}});
   }
 }
 
@@ -374,6 +404,11 @@ template<size_t N> bool publish(const Status &status) {
   return is_ignored;
 }
 
+/// A board that restarts forgets that something wanted a fast loop.
+struct FastLoop : private HighFrequencyLoopRequester {
+  static void reset() { num_requests = 0; }
+};
+
 /// An access point with devices around it.
 class AccessPointTest : public ::testing::Test {
  protected:
@@ -395,6 +430,7 @@ class AccessPointTest : public ::testing::Test {
   void restart_(uint32_t after_ms = 10000) {  // By then nothing is left to send
     this->run_(after_ms);
     this->radio_.forget_listeners();
+    FastLoop::reset();
     this->create_();
     this->start_();
   }

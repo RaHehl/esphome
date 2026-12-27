@@ -15,6 +15,7 @@ using Bytes = std::vector<uint8_t>;
 // Made up
 static constexpr Key NETWORK_KEY{0x7E, 0x1C, 0x93, 0xA0, 0x5B, 0xD2, 0x46, 0x8F,
                                  0x0E, 0x39, 0xC7, 0x61, 0x4D, 0xB8, 0xF2, 0x25};
+static const std::string QR_CODE = "XX01SG3014F711A000000000000001DLK00112233445566778899AABBCCDDEEFF";
 static constexpr uint32_t ACCESS_POINT = 0x123456;
 static constexpr uint32_t DEVICE = ACCESS_POINT + 1;
 

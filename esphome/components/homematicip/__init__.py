@@ -1,5 +1,6 @@
 """An access point for Homematic IP devices, which are paired with the key on their label."""
 
+from collections.abc import Callable
 import hmac
 
 from esphome import automation
@@ -23,6 +24,7 @@ from esphome.const import (
     CONF_TIME_ID,
 )
 from esphome.core import HexInt
+import esphome.final_validate as fv
 from esphome.types import ConfigType
 
 AUTO_LOAD = ["aes_ccm"]
@@ -32,23 +34,59 @@ DOMAIN = "homematicip"
 
 CONF_HOMEMATICIP_DEVICE_ID = "homematicip_device_id"
 CONF_NETWORK_KEY = "network_key"
+CONF_SETTING_ID = "setting_id"
 
 MAX_DEVICES = 255
 MAX_PACKET_SIZE = 61
-# The type of a device, which the log shows when it asks to be paired, and the channel that reports its state
+# The kind of a device, its type, which the log shows when it asks to be paired, and the channel that reports its state.
+# The next channel takes the commands. An entity works with all models of its kind. The verbose log shows what a paired
+# device sends.
 MODELS = {
-    "bosch-light-control": (355, 3),
+    "bosch-room-thermostat": ("thermostat", 397, 1),
+    "bosch-light-control": ("relay", 355, 3),
+    "bosch-shutter-control": ("shutter", 354, 3),
 }
 
 homematicip_ns = cg.esphome_ns.namespace("homematicip")
 HomematicIP = homematicip_ns.class_("HomematicIP", cg.Component)
 Device = homematicip_ns.class_("Device")
+Setting = homematicip_ns.class_("Setting")
 Status = homematicip_ns.struct("Status")
 
 DEVICE_SCHEMA = {cv.GenerateID(CONF_HOMEMATICIP_DEVICE_ID): cv.use_id(Device)}
 STATUS_PUBLISHER = cg.HubFunction("status", cg.bool_, [(Status.const_ref(), "status")])
 STATUS = STATUS_PUBLISHER.param("status")
+CONTACT_PUBLISHER = cg.HubFunction("contact", cg.void, [(cg.float_, "rssi")])
+RSSI = CONTACT_PUBLISHER.param("rssi")
+BUTTON_PUBLISHER = cg.HubFunction(
+    "button", cg.void, [(cg.uint8, "channel"), (cg.bool_, "is_long")]
+)
+# Entities of a setting add a call that takes its value
+SETTING_PUBLISHER = cg.HubFunction("value", cg.void, [(cg.uint16, "value")])
+SETTING_VALUE = SETTING_PUBLISHER.param("value")
 _register_device = cg.slot_list("HOMEMATICIP_DEVICE_COUNT", "register_device", DOMAIN)
+
+
+def final_validate_kind(kind: str) -> Callable[[ConfigType], None]:
+    """Final validation for an entity that needs a device of this kind."""
+
+    def validate(config: ConfigType) -> None:
+        model = fv.get_declaring_config(config[CONF_HOMEMATICIP_DEVICE_ID])[CONF_MODEL]
+        if MODELS[model][0] != kind:
+            raise cv.Invalid(
+                f"This needs a {kind}, but '{model}' is a {MODELS[model][0]}",
+                path=[CONF_HOMEMATICIP_DEVICE_ID],
+            )
+
+    return validate
+
+
+SETTING_SCHEMA = {cv.GenerateID(CONF_SETTING_ID): cv.declare_id(Setting)}
+
+
+def new_setting(config: ConfigType, device: cg.MockObj, *address: int) -> cg.MockObj:
+    """Create a setting. The address is its channel, list, index and size in bytes."""
+    return cg.new_Pvariable(config[CONF_SETTING_ID], device, *address)
 
 
 def _validate_unique(devices: list[ConfigType]) -> list[ConfigType]:
@@ -106,7 +144,7 @@ async def to_code(config: ConfigType) -> None:
     )
     for device in config[CONF_DEVICES]:
         device_address = HexInt(address + device[CONF_NUMBER])
-        type_, channel = MODELS[device[CONF_MODEL]]
+        _, type_, channel = MODELS[device[CONF_MODEL]]
         var = cg.new_Pvariable(device[CONF_ID], device_address, type_, channel)
         cg.add(_register_device(hub, var))
 

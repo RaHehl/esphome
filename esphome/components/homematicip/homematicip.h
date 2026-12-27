@@ -19,8 +19,13 @@ enum class Task : uint8_t {
   TASK_NONE = 0,
   TASK_COUNTER = 1,
   TASK_ANSWER = 2,
-  TASK_COMMAND = 4,
-  TASK_STATUS = 8,
+  TASK_TIME = 4,
+  // The device answers the following ones
+  TASK_COMMAND = 8,
+  TASK_STATUS = 16,
+  TASK_LINK = 32,
+  TASK_SETTING = 64,
+  TASK_READ_SETTINGS = 128,
 };
 
 using Command = StaticVector<uint8_t, 6>;
@@ -38,6 +43,48 @@ struct Status {
   bool is_answer;
 };
 
+class Device;
+
+/// A value of one or two bytes that a device keeps in its memory, such as whether its buttons are locked. The device
+/// gets it again when it was reset.
+class Setting final {
+ public:
+  Setting(Device *device, uint8_t channel, uint8_t list, uint8_t index, uint8_t size);
+
+  /// Sent until another value is set. Without it, nothing is sent before.
+  void set_initial(uint16_t value) { this->stored_ = {.wanted = value, .is_set = true, .is_pending = true}; }
+  void set(uint16_t value) { this->set_bits(UINT16_MAX, value); }
+  /// For entities that share a value
+  void set_bits(uint16_t mask, uint16_t value);
+  /// Gets the value when the device confirms it, and at the start.
+  HUB_PUBLISHER(value, uint16_t)
+
+ protected:
+  friend class Device;
+  friend class HomematicIP;
+  /// Kept in flash
+  struct Stored {
+    uint16_t value{0};
+    uint16_t wanted{0};
+    bool has_value{false};   // The device confirmed one
+    bool is_set{false};      // Someone wants one
+    bool is_pending{false};  // The device does not have it yet
+  };
+
+  void setup_();
+  void save_();
+  void reset_();
+  /// The device has this value now, or refused the wanted one.
+  void finish_(optional<uint16_t> value);
+  void publish_();
+
+  Device *const device_;
+  Setting *next_;
+  const uint8_t channel_, list_, index_, size_;
+  Stored stored_{};
+  ESPPreferenceObject preference_;
+};
+
 /// The connection to a device. Its entities send commands and get what it reports.
 class Device final {
  public:
@@ -50,11 +97,43 @@ class Device final {
     this->command_ = StaticVector<uint8_t, N>(std::begin(command), std::end(command));  // It has to fit
     this->request_(Task::TASK_COMMAND);
   }
-  /// An entity returns true if an answer shows that the command was not carried out. The request is then repeated.
+  /// To be called when the device may have changed them.
+  void read_settings(uint8_t channel, uint8_t list) {
+    this->read_channel_ = channel;
+    this->read_list_ = list;
+    this->request_(Task::TASK_READ_SETTINGS);
+  }
+  /// The device sends a press of this button only when it is linked with it.
+  void add_button(uint8_t channel) { this->buttons_ |= 1 << channel; }
+  /// Gets the channel of a pressed button and whether the press was long.
+  HUB_PUBLISHER(button, uint8_t, bool)
+  /// False if the device was never paired, or was reset since.
+  bool is_paired() const { return this->identity_.is_paired; }
+  /// Gets the strength of each signal from the device, and NAN when it does not reply any more.
+  HUB_PUBLISHER(contact, float)
+  /// An entity returns true if an answer shows that its command was not carried out, which is then sent again. Those
+  /// that send none return false.
   HUB_PUBLISHER_RETURNING(bool, status, const Status &)
 
  protected:
   friend class HomematicIP;
+  friend class Setting;
+  /// Kept in flash. A new board that takes over a paired device does not know its number.
+  struct Identity {
+    Sgtin sgtin;
+    bool is_paired;
+  };
+  void publish_contact_(float rssi) {
+    if (this->contact_publisher_ != nullptr)
+      this->contact_publisher_(rssi);
+  }
+  void set_paired_(bool is_paired);
+  Setting *pending_setting_() const {
+    Setting *setting = this->settings_;
+    while (setting != nullptr && !setting->stored_.is_pending)
+      setting = setting->next_;
+    return setting;
+  }
   bool publish_(std::span<const uint8_t> message, bool is_answer);
   void request_(Task task) { this->requested_ |= static_cast<uint8_t>(task); }
   bool is_requested_(Task task) const { return (this->requested_ & static_cast<uint8_t>(task)) != 0; }
@@ -70,12 +149,28 @@ class Device final {
   uint32_t counter_{0};  // Of the last frame that is certain to be from the device
   /// The own counter that the device has to send back, which a recorded frame cannot contain. 0 if not asked.
   uint32_t challenge_{0};
+  uint32_t button_at_{0};
+  Setting *settings_{nullptr};      // The first of a list
+  Setting *sent_setting_{nullptr};  // Each is sent in several steps
+  uint16_t sent_value_{0};
   uint8_t requested_{0};
-  uint8_t sequence_{0};         // Of the last message to the device, which its answer contains
-  uint8_t answer_sequence_{0};  // Of the message from the device that has to be answered
+  uint8_t sequence_{0};  // Of the last message to the device, which its answer contains
+  uint8_t buttons_{0};   // One bit for each channel
+  uint8_t unlinked_buttons_{0};
+  uint8_t button_sequence_{0};
+  uint8_t setting_step_{0};
+  uint8_t read_channel_{0};
+  uint8_t read_list_{0};
+  uint8_t time_type_{0};  // Of the reply to a request for the time
+  uint8_t time_sequence_{0};
+  StaticRingBuffer<uint8_t, 4> answers_;  // Sequence numbers of messages to answer, as a button can be pressed again
   uint8_t failures_{0};
   /// It sent the challenge back since the last failure. Before, frames may be recordings, and it may ignore commands.
   bool verified_{false};
+  /// Someone asked to be paired as this device. If it was the device, it does not reply at its address any more.
+  bool may_be_reset_{false};
+  Identity identity_{};
+  ESPPreferenceObject preference_;
 };
 
 /// An access point for Homematic IP devices. A device that asks to be paired gets the network key, encrypted with the
@@ -91,6 +186,8 @@ class HomematicIP final : public Component {
   void dump_config() override;
   /// Lets a device join in the next minutes, with its number in the configuration and the text of its QR code.
   void pair(uint32_t number, const std::string &code);
+  /// The airtime of the last hour, in percent of what is allowed.
+  float airtime_percent();
 
   SLOT_LIST(Device, devices_, register_device, HOMEMATICIP_DEVICE_COUNT)
 
@@ -114,7 +211,7 @@ class HomematicIP final : public Component {
     uint32_t counter{UINT32_MAX};  // The device counts from this one if it accepts the key
   };
 
-  void receive_(std::span<const uint8_t> packet);
+  void receive_(std::span<const uint8_t> packet, float rssi);
   void receive_pairing_request_(const Frame &frame, uint32_t now);
   void receive_from_device_(Device &device, Frame &frame, uint32_t now);
   void receive_application_(Device &device, std::span<const uint8_t> message);
@@ -125,6 +222,8 @@ class HomematicIP final : public Component {
   void continue_exchange_(uint32_t now);
   void finish_exchange_(bool accepted);
   void fail_exchange_();
+  void finish_setting_step_(Device &device, bool accepted);
+  void receive_settings_(Device &device, std::span<const uint8_t> message);
   void report_failure_(Device &device, const char *failure);
   Task current_task_(const Device &device) const {
     return this->exchange_.device == &device ? this->exchange_.task : Task::TASK_NONE;
