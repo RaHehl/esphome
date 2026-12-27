@@ -349,6 +349,23 @@ TEST_F(HomematicIPTest, ACommandDuringPairingFollowsAfterwards) {
   this->expect_switches_(true, 8000);
 }
 
+// Unless it failed before the device asked to be paired
+TEST_F(HomematicIPTest, ACommandIsSentAfterPairingAgain) {
+  this->pair_();
+  int switched = 0;
+  for (uint32_t after = 1; after < 2500; after += 97) {
+    this->relay_->control(false);
+    this->run_(60000);
+    this->switch_.forget();
+    this->hub_->pair(1, QR_CODE);
+    this->relay_->control(true);
+    this->switch_.next_request = this->radio_.now + after;
+    this->run_(15000);
+    switched += this->switch_.relay;
+  }
+  EXPECT_GE(switched, 5);
+}
+
 // Whether or not commands failed before
 TEST_F(HomematicIPTest, NoCommandIsLostWhilePairing) {
   this->pair_();

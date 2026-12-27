@@ -1,6 +1,7 @@
 """An access point for Homematic IP devices, which are paired with the key on their label."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 import hmac
 
 from esphome import automation
@@ -38,13 +39,24 @@ CONF_SETTING_ID = "setting_id"
 
 MAX_DEVICES = 255
 MAX_PACKET_SIZE = 61
-# The kind of a device, its type, which the log shows when it asks to be paired, and the channel that reports its state.
-# The next channel takes the commands. An entity works with all models of its kind. The verbose log shows what a paired
-# device sends.
+
+
+@dataclass(frozen=True)
+class _Model:
+    kind: str  # An entity works with all models of its kind
+    type: int  # The log shows it when a device asks to be paired
+    channel: int  # Reports the state. The next one takes the commands.
+    is_sleeping: bool = False  # Only listens for a moment after it sent something
+
+
+# To add a model, see in the verbose log what the device sends
 MODELS = {
-    "bosch-room-thermostat": ("thermostat", 397, 1),
-    "bosch-light-control": ("relay", 355, 3),
-    "bosch-shutter-control": ("shutter", 354, 3),
+    "bosch-room-thermostat": _Model("thermostat", 397, 1),
+    "bosch-light-control": _Model("relay", 355, 3),
+    "bosch-shutter-control": _Model("shutter", 354, 3),
+    "bosch-door-window-contact": _Model(
+        "door/window contact", 257, 1, is_sleeping=True
+    ),
 }
 
 homematicip_ns = cg.esphome_ns.namespace("homematicip")
@@ -72,9 +84,9 @@ def final_validate_kind(kind: str) -> Callable[[ConfigType], None]:
 
     def validate(config: ConfigType) -> None:
         model = fv.get_declaring_config(config[CONF_HOMEMATICIP_DEVICE_ID])[CONF_MODEL]
-        if MODELS[model][0] != kind:
+        if MODELS[model].kind != kind:
             raise cv.Invalid(
-                f"This needs a {kind}, but '{model}' is a {MODELS[model][0]}",
+                f"This needs a {kind}, but '{model}' is a {MODELS[model].kind}",
                 path=[CONF_HOMEMATICIP_DEVICE_ID],
             )
 
@@ -143,9 +155,14 @@ async def to_code(config: ConfigType) -> None:
         config, interface, clock, HexInt(address), cg.ArrayInitializer(*network_key)
     )
     for device in config[CONF_DEVICES]:
-        device_address = HexInt(address + device[CONF_NUMBER])
-        _, type_, channel = MODELS[device[CONF_MODEL]]
-        var = cg.new_Pvariable(device[CONF_ID], device_address, type_, channel)
+        model = MODELS[device[CONF_MODEL]]
+        var = cg.new_Pvariable(
+            device[CONF_ID],
+            HexInt(address + device[CONF_NUMBER]),
+            model.type,
+            model.channel,
+            model.is_sleeping,
+        )
         cg.add(_register_device(hub, var))
 
 

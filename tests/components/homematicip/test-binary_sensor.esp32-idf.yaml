@@ -1,0 +1,22 @@
+packages:
+  base: !include test.esp32-idf.yaml
+
+homematicip:
+  devices:
+    - id: homematicip_contact
+      number: 6
+      model: bosch-door-window-contact
+
+binary_sensor:
+  - platform: homematicip
+    homematicip_device_id: homematicip_contact
+    opening:
+      name: Office window
+    low_battery:
+      name: Office window low battery
+
+sensor:
+  - platform: homematicip
+    homematicip_device_id: homematicip_contact
+    battery_voltage:
+      name: Office window battery voltage

@@ -49,7 +49,7 @@ struct FakeDevice {
     message.insert(message.begin(), {0x05, this->sequence++});
     this->send(Content::CONTENT_APPLICATION, message, at);
   }
-  void receive(const Bytes &packet, uint32_t now);
+  virtual void receive(const Bytes &packet, uint32_t now);
   void loop(uint32_t now);
   Frame pairing_request() const;
   void receive_pairing(const Frame &frame, uint32_t now);
@@ -328,6 +328,8 @@ inline void FakeDevice::receive(const Bytes &packet, uint32_t now) {
     this->radio.waiting.emplace_back(now + 10, to_packet(Frame::acknowledgement(frame)));
   if (is_repeated)
     return;
+  if (is_command)
+    ASSERT_GT(payload.size(), 2u);
   this->commands += is_command;
   if (will_answer) {
     if (is_status_request) {
@@ -417,6 +419,7 @@ class AccessPointTest : public ::testing::Test {
   virtual void loop_entities() {}
   void SetUp() override { this->create_(); }
   void create_() {
+    this->forget_timers_();
     this->hub_ = std::make_unique<HomematicIP>(&this->radio_, &this->clock_, ACCESS_POINT, NETWORK_KEY);
     for (auto &of_device : entities)
       of_device.clear();
@@ -438,6 +441,13 @@ class AccessPointTest : public ::testing::Test {
     this->radio_.loss = 0;
     this->radio_.jammed = false;
     this->run_(30000);  // Until nothing is left to send
+    this->forget_timers_();
+  }
+  void forget_timers_() {
+    if (this->hub_ != nullptr) {
+      for (const uint32_t number : {1, 255})
+        App.scheduler.cancel_timeout(this->hub_.get(), number);
+    }
   }
   void start_() { this->hub_->call(); }
   void run_(uint32_t ms) {
@@ -448,6 +458,7 @@ class AccessPointTest : public ::testing::Test {
       this->radio_.step();
       for (FakeDevice *device : this->radio_.devices)
         device->loop(this->radio_.now);
+      App.scheduler.call(this->radio_.now);
       this->hub_->loop();
       this->loop_entities();
     }

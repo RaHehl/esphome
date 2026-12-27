@@ -117,6 +117,9 @@ TEST(HomematicIPStatus, FindsTheValues) {
   EXPECT_EQ(find(thermostat, 13, 8), Bytes{1});
   const Bytes power{0x85, 1, 0, 0x80, 9, 7, 0, 1, 0x1B, 0x0E, 0x3F, 0, 0xA7, 0x8C, 0x0F, 0xFE};
   EXPECT_EQ(find(power, 9, 7).size(), 10u);
+  const Bytes contact{0x05, 1, 0, 0x80, 2, 1, 0xC8, 3, 0, 0x1B, 6, 0, 0};
+  EXPECT_EQ(find(contact, 2, 1), Bytes{0xC8});
+  EXPECT_EQ(find(contact, 3, 0), Bytes{0x1B});
   // The size of type 6 is not known, so what follows is not either
   const Bytes unknown{0x85, 1, 0, 0x80, 0, 0, 1, 4, 6, 0, 0, 0x16, 0, 7, 0, 0};
   EXPECT_EQ(find(unknown, 0, 0), (Bytes{1, 4}));

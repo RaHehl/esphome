@@ -30,6 +30,7 @@ TEST(HomematicIPSensor, ReadsTheNumbers) {
   EXPECT_FLOAT_EQ(read(climate, 16, 8, false, 1), 51);
   EXPECT_FLOAT_EQ(read({0xFF, 0xF1, 0x33}, 0, 16, true, 0.1f), -1.5f);
   EXPECT_FLOAT_EQ(read({0xB4}, 0, 8, false, 0.5f), 90);
+  EXPECT_FLOAT_EQ(read({0x1B}, 0, 8, false, 0.1f), 2.7f);
 }
 
 TEST(HomematicIPSensor, ReadsAll32Bits) {

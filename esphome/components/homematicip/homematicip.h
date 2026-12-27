@@ -88,7 +88,9 @@ class Setting final {
 /// The connection to a device. Its entities send commands and get what it reports.
 class Device final {
  public:
-  Device(uint32_t address, uint32_t type, uint8_t channel) : address_(address), type_(type), channel_(channel) {}
+  /// A device that sleeps only listens for a moment after it sent something.
+  Device(uint32_t address, uint32_t type, uint8_t channel, bool is_sleeping = false)
+      : address_(address), type_(type), channel_(channel), is_sleeping_(is_sleeping) {}
 
   uint8_t state_channel() const { return this->channel_; }
   uint8_t command_channel() const { return this->channel_ + 1; }
@@ -135,7 +137,11 @@ class Device final {
     return setting;
   }
   bool publish_(std::span<const uint8_t> message, bool is_answer);
-  void request_(Task task) { this->requested_ |= static_cast<uint8_t>(task); }
+  void request_(Task task) {
+    // A device that sleeps does not answer this, but reports each change
+    if (task != Task::TASK_STATUS || !this->is_sleeping_)
+      this->requested_ |= static_cast<uint8_t>(task);
+  }
   bool is_requested_(Task task) const { return (this->requested_ & static_cast<uint8_t>(task)) != 0; }
   Task next_task_() const {
     const uint8_t most_urgent = this->requested_ & -this->requested_;  // The lowest bit
@@ -145,6 +151,7 @@ class Device final {
   const uint32_t address_;  // The device gets it when it is paired
   const uint32_t type_;     // Of the model, which the device sends when it asks to be paired
   const uint8_t channel_;
+  const bool is_sleeping_;
   Command command_;      // Until the device confirms it
   uint32_t counter_{0};  // Of the last frame that is certain to be from the device
   /// The own counter that the device has to send back, which a recorded frame cannot contain. 0 if not asked.
@@ -213,11 +220,13 @@ class HomematicIP final : public Component {
 
   void receive_(std::span<const uint8_t> packet, float rssi);
   void receive_pairing_request_(const Frame &frame, uint32_t now);
-  void receive_from_device_(Device &device, Frame &frame, uint32_t now);
+  void receive_from_device_(Device &device, Frame &frame, float rssi, uint32_t now);
   void receive_application_(Device &device, std::span<const uint8_t> message);
   void receive_acknowledgement_(const Device &device, uint32_t now);
 
   void accept_pairing_(const Frame &frame, const PairingRequest &request, uint32_t now);
+  void expect_message_(Device &device);
+  void lose_contact_(Device &device, const char *failure);
   bool start_exchange_(uint32_t now);
   void continue_exchange_(uint32_t now);
   void finish_exchange_(bool accepted);
@@ -253,6 +262,7 @@ class HomematicIP final : public Component {
   std::array<uint16_t, 13> airtime_ms_{};  // Of the current slot and all that are partly in the last hour
   const Key network_key_;
   optional<Frame> reply_;
+  optional<Frame> unverified_;  // The last message of a sleeping device, which may be a recording
   Exchange exchange_;
   Pairing pairing_{};
   ESPPreferenceObject preference_;

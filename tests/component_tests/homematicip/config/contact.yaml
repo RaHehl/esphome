@@ -1,0 +1,60 @@
+esphome:
+  name: test
+
+esp32:
+  variant: esp32s3
+  framework:
+    type: esp-idf
+
+spi:
+  clk_pin: GPIO9
+  mosi_pin: GPIO10
+  miso_pin: GPIO11
+
+sx126x:
+  hw_version: sx1262
+  cs_pin: GPIO8
+  rst_pin: GPIO12
+  busy_pin: GPIO13
+  dio1_pin: GPIO14
+  rf_switch: true
+  modulation: FSK
+  frequency: 868.3MHz
+  bitrate: 9993
+  bandwidth: 117_3kHz
+  sync_value: [0xE9, 0xCA, 0xE9, 0xCA]
+  cc1101_framing: true
+
+packet_interface:
+  - platform: sx126x
+    max_packet_size: 61
+
+time:
+  - platform: homeassistant
+
+wifi:
+  ssid: test
+  password: test-password
+
+api:
+
+homematicip:
+  network_key: 7E1C93A05BD2468F0E39C7614DB8F225
+  devices:
+    - id: contact
+      number: 1
+      model: bosch-door-window-contact
+
+binary_sensor:
+  - platform: homematicip
+    homematicip_device_id: contact
+    opening:
+      name: Window
+    low_battery:
+      name: Low battery
+
+sensor:
+  - platform: homematicip
+    homematicip_device_id: contact
+    battery_voltage:
+      name: Battery

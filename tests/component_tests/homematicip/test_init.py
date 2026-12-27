@@ -1,5 +1,8 @@
 """Tests for the configuration of the homematicip component."""
 
+from collections.abc import Callable
+from pathlib import Path
+
 import pytest
 
 from esphome import config_validation as cv
@@ -81,3 +84,14 @@ def test_an_entity_needs_a_device_of_its_kind(kind: str) -> None:
         assert error.value.path == ["homematicip_device_id"]
     finally:
         fv.full_config.reset(token)
+
+
+# As recorded: the state in channel 1, and the voltage of the battery in channel 0
+def test_the_contact_reads_the_right_values(
+    generate_main: Callable[[str | Path], str],
+    component_config_path: Callable[[str], Path],
+) -> None:
+    main_cpp = generate_main(component_config_path("contact.yaml"))
+    assert ", 257, 1, true);" in main_cpp
+    assert "status.find(3, 0), 0, 8, false, 0.1f, 0)" in main_cpp
+    assert "status, ::contact->state_channel()))" in main_cpp

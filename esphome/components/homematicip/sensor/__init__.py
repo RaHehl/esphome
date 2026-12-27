@@ -6,6 +6,7 @@ import esphome.codegen as cg
 from esphome.components import sensor
 import esphome.config_validation as cv
 from esphome.const import (
+    CONF_BATTERY_VOLTAGE,
     CONF_CURRENT,
     CONF_ENERGY,
     CONF_FREQUENCY,
@@ -61,6 +62,19 @@ READINGS = {
     CONF_VOLTAGE: _meter(sensor.VOLTAGE, 1, first_bit=56, bits=12, step=0.1),
     CONF_FREQUENCY: _meter(
         sensor.FREQUENCY, 2, first_bit=68, bits=12, step=0.01, is_signed=True, offset=50
+    ),
+    CONF_BATTERY_VOLTAGE: _Reading(
+        kind="door/window contact",
+        schema=sensor.sensor_schema(
+            kind=sensor.VOLTAGE,
+            accuracy_decimals=1,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        type=3,
+        channel=0,
+        first_bit=0,
+        bits=8,
+        step=0.1,
     ),
     CONF_TEMPERATURE: _Reading(
         kind="thermostat",
