@@ -35,6 +35,7 @@ DOMAIN = "homematicip"
 
 CONF_HOMEMATICIP_DEVICE_ID = "homematicip_device_id"
 CONF_NETWORK_KEY = "network_key"
+CONF_ON_REPORT = "on_report"
 CONF_SETTING_ID = "setting_id"
 
 MAX_DEVICES = 255
@@ -59,9 +60,15 @@ MODELS = {
     ),
 }
 
+# Any device can be paired as this one, and it makes a report that helps to add a model. As its channels are not known,
+# the hub does not ask for its state.
+OTHER = "other"
+MODELS[OTHER] = _Model("device of an unknown model", 0, 0, is_sleeping=True)
+
 homematicip_ns = cg.esphome_ns.namespace("homematicip")
 HomematicIP = homematicip_ns.class_("HomematicIP", cg.Component)
 Device = homematicip_ns.class_("Device")
+UnknownDevice = homematicip_ns.class_("UnknownDevice", Device)
 Setting = homematicip_ns.class_("Setting")
 Status = homematicip_ns.struct("Status")
 
@@ -107,6 +114,21 @@ def _validate_unique(devices: list[ConfigType]) -> list[ConfigType]:
     return devices
 
 
+_KNOWN_DEVICE_SCHEMA = cv.Schema(
+    {
+        cv.GenerateID(): cv.declare_id(Device),
+        cv.Required(CONF_NUMBER): cv.int_range(1, MAX_DEVICES),
+    }
+)
+_DEVICE_SCHEMAS = dict.fromkeys(MODELS, _KNOWN_DEVICE_SCHEMA) | {
+    OTHER: _KNOWN_DEVICE_SCHEMA.extend(
+        {
+            cv.GenerateID(): cv.declare_id(UnknownDevice),
+            cv.Required(CONF_ON_REPORT): automation.validate_automation(single=True),
+        }
+    )
+}
+
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(HomematicIP),
@@ -115,11 +137,7 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Required(CONF_NETWORK_KEY): cv.sensitive(cv.bind_key),
         cv.Required(CONF_DEVICES): cv.All(
             cv.ensure_list(
-                {
-                    cv.GenerateID(): cv.declare_id(Device),
-                    cv.Required(CONF_NUMBER): cv.int_range(1, MAX_DEVICES),
-                    cv.Required(CONF_MODEL): cv.one_of(*MODELS, lower=True),
-                }
+                cv.typed_schema(_DEVICE_SCHEMAS, key=CONF_MODEL, lower=True)
             ),
             cv.Length(min=1),
             _validate_unique,
@@ -164,6 +182,13 @@ async def to_code(config: ConfigType) -> None:
             model.is_sleeping,
         )
         cg.add(_register_device(hub, var))
+        if device[CONF_MODEL] == OTHER:
+            cg.add_define("USE_HOMEMATICIP_RECORDER")
+            args = [(cg.std_string, "x")]
+            callback = await automation.build_trigger_callback(
+                args, device[CONF_ON_REPORT], params=args
+            )
+            cg.add(var.set_on_report(callback))
 
 
 automation.register_apply_action(
@@ -178,4 +203,10 @@ automation.register_apply_action(
     automation.ApplyCall(
         "pair({}, {})", ((CONF_NUMBER, cg.uint32), (CONF_CODE, cg.std_string))
     ),
+)
+
+automation.register_apply_action(
+    "homematicip.create_report",
+    automation.maybe_simple_id({cv.Required(CONF_ID): cv.use_id(UnknownDevice)}),
+    automation.ApplyCall("create_report()"),
 )

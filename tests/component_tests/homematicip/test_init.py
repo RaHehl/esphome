@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from esphome import config_validation as cv
+from esphome import automation, config_validation as cv
 from esphome.components import homematicip
 from esphome.config import Config
 from esphome.core import ID
@@ -26,11 +26,24 @@ def test_wrong_numbers_are_refused(numbers: list[int], match: str) -> None:
 
 
 def test_the_model_is_required_and_known() -> None:
-    with pytest.raises(cv.Invalid, match="required key not provided"):
+    with pytest.raises(cv.Invalid, match="model not specified"):
         homematicip.CONFIG_SCHEMA({"network_key": KEY, "devices": [{"number": 1}]})
     devices = [{"number": 1, "model": "HmIP-BROLL"}]
     with pytest.raises(cv.Invalid, match="Unknown value"):
         homematicip.CONFIG_SCHEMA({"network_key": KEY, "devices": devices})
+
+
+def test_only_an_unknown_device_makes_a_report() -> None:
+    known = {"number": 1, "model": MODEL, "on_report": [{"delay": "1s"}]}
+    with pytest.raises(cv.Invalid, match="extra keys not allowed"):
+        homematicip.CONFIG_SCHEMA({"network_key": KEY, "devices": [known]})
+    with pytest.raises(cv.Invalid, match="required key not provided"):
+        homematicip.CONFIG_SCHEMA(
+            {"network_key": KEY, "devices": [{"number": 1, "model": "other"}]}
+        )
+    schema = automation.ACTION_REGISTRY["homematicip.create_report"].schema
+    [device_id] = schema("light").values()
+    assert device_id.type == homematicip.UnknownDevice
 
 
 @pytest.mark.parametrize(

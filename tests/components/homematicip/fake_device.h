@@ -77,6 +77,7 @@ struct FakeDevice {
   uint32_t next_request{0};
   uint32_t send_again{0};
   uint32_t type;
+  std::array<uint8_t, 2> mode{0, 3};
   uint8_t sequence{1};
   uint8_t state_channel{3};
   bool paired{false};
@@ -101,6 +102,9 @@ struct FakeDevice {
   int stored{0};
   /// Stops to answer at the message with this kind
   uint8_t deaf_to{0};
+  /// Replaces the answer to a request for settings, unless it returns nothing
+  std::function<Bytes(const Bytes &)> read_answer;
+  uint32_t read_delay{60};
   std::vector<Bytes> time_replies;
   Frame last;
   std::deque<std::pair<uint32_t, Bytes>> plan;
@@ -224,13 +228,20 @@ inline void FakeDevice::configure(const Bytes &message, uint32_t now) {
     for (const auto &[address, value] : this->not_stored)
       this->memory[address] = value;
   } else {
-    ASSERT_EQ(message, (Bytes{0xC1, message[1], channel, 4, 0, 0, 0, 0, message[8], 0}));
+    ASSERT_EQ(message, (Bytes{0xC1, message[1], channel, 4, 0, 0, 0, 0, message[8], message[9]}));
     Bytes reply{0x01, message[1], channel, 0x0B, 0, 0, 0, 0, message[8], 0xFF};
     for (const auto &[address, value] : this->memory) {
-      if (address[0] == channel && address[1] == message[8])
-        reply.insert(reply.end(), {address[2], value});
+      if (address[0] != channel || address[1] != message[8] || address[2] < message[9])
+        continue;
+      if (reply.size() + 2 > 38) {
+        reply[9] = address[2];  // Where to go on
+        break;
+      }
+      reply.insert(reply.end(), {address[2], value});
     }
-    this->plan.push_back({now + 60, reply});
+    if (const Bytes other = this->read_answer ? this->read_answer(message) : Bytes{}; !other.empty())
+      reply = other;
+    this->plan.push_back({now + this->read_delay, reply});
     return;
   }
   this->plan.push_back({now + 60, {0x02, message[1], error}});
@@ -240,7 +251,8 @@ inline Frame FakeDevice::pairing_request() const {
   Bytes payload{0x10};
   payload.insert(payload.end(), this->label.sgtin.begin(), this->label.sgtin.end());
   payload.insert(payload.end(), {0, 1, 0, 0, uint8_t(this->type >> 8), uint8_t(this->type)});
-  payload.insert(payload.end(), {1, 22, 8, 0, 3, 0xEA, 2, 23, 0, 9, 9, 9, 9, 1, 2, 3, 4, 5, 6, 7, 8});
+  payload.insert(payload.end(),
+                 {1, 22, 8, this->mode[0], this->mode[1], 0xEA, 2, 23, 0, 9, 9, 9, 9, 1, 2, 3, 4, 5, 6, 7, 8});
   return Frame::plain(this->address, 0xF00003, Content::CONTENT_NETWORK_MANAGEMENT, payload);
 }
 

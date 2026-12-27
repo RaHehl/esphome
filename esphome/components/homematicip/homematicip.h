@@ -10,6 +10,7 @@
 #include "esphome/core/preferences.h"
 #include "frame.h"
 #include "pairing.h"
+#include "recorder.h"
 #include "status.h"
 
 namespace esphome::homematicip {
@@ -86,7 +87,7 @@ class Setting final {
 };
 
 /// The connection to a device. Its entities send commands and get what it reports.
-class Device final {
+class Device {
  public:
   /// A device that sleeps only listens for a moment after it sent something.
   Device(uint32_t address, uint32_t type, uint8_t channel, bool is_sleeping = false)
@@ -99,10 +100,11 @@ class Device final {
     this->command_ = StaticVector<uint8_t, N>(std::begin(command), std::end(command));  // It has to fit
     this->request_(Task::TASK_COMMAND);
   }
-  /// To be called when the device may have changed them.
-  void read_settings(uint8_t channel, uint8_t list) {
+  /// To be called when the device may have changed them. There may be more than fit into one answer.
+  void read_settings(uint8_t channel, uint8_t list, uint8_t start = 0) {
     this->read_channel_ = channel;
     this->read_list_ = list;
+    this->read_start_ = start;
     this->request_(Task::TASK_READ_SETTINGS);
   }
   /// The device sends a press of this button only when it is linked with it.
@@ -168,6 +170,7 @@ class Device final {
   uint8_t setting_step_{0};
   uint8_t read_channel_{0};
   uint8_t read_list_{0};
+  uint8_t read_start_{0};
   uint8_t time_type_{0};  // Of the reply to a request for the time
   uint8_t time_sequence_{0};
   StaticRingBuffer<uint8_t, 4> answers_;  // Sequence numbers of messages to answer, as a button can be pressed again
@@ -177,8 +180,27 @@ class Device final {
   /// Someone asked to be paired as this device. If it was the device, it does not reply at its address any more.
   bool may_be_reset_{false};
   Identity identity_{};
+#ifdef USE_HOMEMATICIP_RECORDER
+  Recorder *recorder_{nullptr};
+#endif
   ESPPreferenceObject preference_;
 };
+
+#ifdef USE_HOMEMATICIP_RECORDER
+/// Any device can be paired as this one, as it has no type.
+class UnknownDevice final : public Device {
+ public:
+  UnknownDevice(uint32_t address, uint32_t type, uint8_t channel, bool is_sleeping)
+      : Device(address, type, channel, is_sleeping) {
+    this->recorder_ = &this->own_recorder_;
+  }
+  void set_on_report(void (*callback)(const std::string &)) { this->own_recorder_.set_on_report(callback); }
+  void create_report();
+
+ protected:
+  Recorder own_recorder_;
+};
+#endif
 
 /// An access point for Homematic IP devices. A device that asks to be paired gets the network key, encrypted with the
 /// key on its label. Each side ignores frames that do not count up. It learns the other's counter by sending its own.
@@ -233,6 +255,9 @@ class HomematicIP final : public Component {
   void fail_exchange_();
   void finish_setting_step_(Device &device, bool accepted);
   void receive_settings_(Device &device, std::span<const uint8_t> message);
+#ifdef USE_HOMEMATICIP_RECORDER
+  void record_settings_(Device &device, std::span<const uint8_t> answer);
+#endif
   void report_failure_(Device &device, const char *failure);
   Task current_task_(const Device &device) const {
     return this->exchange_.device == &device ? this->exchange_.task : Task::TASK_NONE;

@@ -1,0 +1,18 @@
+packages:
+  base: !include test.esp32-idf.yaml
+
+homematicip:
+  devices:
+    - id: homematicip_unknown
+      number: 9
+      model: other
+      on_report:
+        - logger.log:
+            format: "%s"
+            args: [x.c_str()]
+
+button:
+  - platform: template
+    name: Create a report
+    on_press:
+      - homematicip.create_report: homematicip_unknown

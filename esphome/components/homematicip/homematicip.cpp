@@ -61,6 +61,7 @@ static constexpr uint32_t BUSY_TIMEOUT_MS = 500;
 static constexpr uint32_t ANSWER_TIMEOUT_MS = 2500;
 static constexpr uint8_t MAX_SENDS = 4;
 static constexpr uint8_t MAX_FAILURES = 2;
+static constexpr uint32_t ANY_TYPE = 0;
 static constexpr uint32_t MAX_SILENCE_MS = 15 * 60 * 1000;  // Devices that sleep report every 2 or 3 minutes
 
 // A frame takes 0.8 ms per byte, with 15 more bytes for preamble, sync word, length and CRC
@@ -145,6 +146,21 @@ bool Device::publish_(std::span<const uint8_t> message, bool is_answer) {
   return is_ignored;
 }
 
+#ifdef USE_HOMEMATICIP_RECORDER
+void UnknownDevice::create_report() {
+  if (this->own_recorder_.is_reading()) {
+    ESP_LOGW(TAG, "The last report is not ready yet");
+    return;
+  }
+  this->own_recorder_.start_settings();
+  if (this->own_recorder_.can_be_asked()) {
+    this->read_settings(0, 0);
+  } else {
+    this->own_recorder_.finish();
+  }
+}
+#endif
+
 void HomematicIP::setup() {
   // With another network key, and so another address, all counters are new
   this->preference_ = global_preferences->make_preference<uint32_t>(fnv1_hash("homematicip") ^ this->address_, true);
@@ -163,6 +179,10 @@ void HomematicIP::setup() {
     if (!is_known)
       device->preference_.save(&device->identity_);
     device->unlinked_buttons_ = device->buttons_;  // Some may be new in the configuration
+#ifdef USE_HOMEMATICIP_RECORDER
+    if (device->recorder_ != nullptr)
+      device->recorder_->setup(fnv1_hash("homematicip_recorder") ^ device->address_);
+#endif
     // At its first start, this board may have replaced another one. After that, asking those that are not paired would
     // only take airtime.
     if (device->is_paired() || (!is_known && !device->is_sleeping_)) {
@@ -258,7 +278,7 @@ Frame HomematicIP::make_task_(Device &device, Task task) {
                NO_LINK,
                NO_LINK,
                device.read_list_,
-               0};
+               device.read_start_};
   } else if (task == Task::TASK_LINK) {
     message = {ANSWER_REQUESTED | TYPE_CONFIGURATION, ++device.sequence_,
                static_cast<uint8_t>(std::countr_zero(device.unlinked_buttons_)), CONFIGURATION_ADD_LINK};
@@ -345,7 +365,7 @@ void HomematicIP::receive_pairing_request_(const Frame &frame, uint32_t now) {
     return;
   const Pairing &pairing = this->pairing_;
   const bool has_code = pairing.device != nullptr && std::ranges::equal(request->sgtin, pairing.label.sgtin);
-  if (has_code && request->type == pairing.device->type_) {
+  if (has_code && (request->type == pairing.device->type_ || pairing.device->type_ == ANY_TYPE)) {
     this->accept_pairing_(frame, *request, now);
   } else if (this->request_log_.allow(now)) {
     char sgtin_hex[2 * sizeof(Sgtin) + 1];
@@ -395,6 +415,10 @@ void HomematicIP::accept_pairing_(const Frame &frame, const PairingRequest &requ
   pairing.device->set_paired_(false);
   pairing.device->publish_contact_(NAN);
   pairing.device->identity_ = {pairing.label.sgtin, false};
+#ifdef USE_HOMEMATICIP_RECORDER
+  if (pairing.device->recorder_ != nullptr)
+    pairing.device->recorder_->add_request(request);
+#endif
   // If it cannot be sent, the device asks again
   this->schedule_reply_(Frame::plain(this->address_, frame.source(), Content::CONTENT_NETWORK_MANAGEMENT, accept),
                         now + PAIRING_DELAY_MS);
@@ -474,6 +498,11 @@ void HomematicIP::receive_application_(Device &device, std::span<const uint8_t> 
            format_hex_to(message_hex, message.data(), message.size()));
 #endif
   const uint8_t type = message[0] & TYPE_MASK;
+#ifdef USE_HOMEMATICIP_RECORDER
+  // The settings have a part of their own, also if they come late
+  if (device.recorder_ != nullptr && type != TYPE_ANSWER && type != TYPE_CONFIGURATION)
+    device.recorder_->add_message(message);
+#endif
   const Task task = this->current_task_(device);
   const bool is_answer = task >= Task::TASK_COMMAND && message[1] == device.sequence_ &&
                          (type == TYPE_ANSWER || type == TYPE_CONFIGURATION ||
@@ -486,8 +515,13 @@ void HomematicIP::receive_application_(Device &device, std::span<const uint8_t> 
     device.request_(Task::TASK_STATUS);  // This answer does not show what the command did
   }
   // An ignored command is sent again after the timeout, as the device may be busy
-  if (is_answer && !is_ignored)
+  if (is_answer && !is_ignored) {
     this->finish_exchange_(type != TYPE_ANSWER || message[2] < ANSWER_ERROR);
+#ifdef USE_HOMEMATICIP_RECORDER
+    if (task == Task::TASK_READ_SETTINGS && device.recorder_ != nullptr)
+      this->record_settings_(device, message);
+#endif
+  }
   if (type == TYPE_CONFIGURATION && message[2] == device.read_channel_)
     this->receive_settings_(device, message);
   if (type == TYPE_BUTTON && device.button_publisher_ != nullptr) {
@@ -577,6 +611,21 @@ void HomematicIP::receive_settings_(Device &device, std::span<const uint8_t> mes
   }
 }
 
+#ifdef USE_HOMEMATICIP_RECORDER
+// Any answer leads to the next request, as a device may refuse to read one of its channels
+void HomematicIP::record_settings_(Device &device, std::span<const uint8_t> answer) {
+  const bool has_values = (answer[0] & TYPE_MASK) == TYPE_CONFIGURATION &&
+                          answer.size() >= CONFIGURATION_VALUES_START && answer[3] == CONFIGURATION_VALUES;
+  const auto next = has_values ? device.recorder_->add_settings(answer[9], answer.subspan(CONFIGURATION_VALUES_START))
+                               : device.recorder_->add_settings(Recorder::NOTHING_MORE, {});
+  if (next.has_value()) {
+    device.read_settings(next->channel, next->list, next->start);
+  } else {
+    device.recorder_->finish();
+  }
+}
+#endif
+
 void HomematicIP::fail_exchange_() {
   Device &device = *std::exchange(this->exchange_.device, nullptr);
   device.setting_step_ = 0;  // It may have restarted
@@ -586,6 +635,10 @@ void HomematicIP::fail_exchange_() {
     if (++device.failures_ == MAX_FAILURES) {
       // Contact starts again when the device sends something, or with the next command
       device.failures_ = 0;
+#ifdef USE_HOMEMATICIP_RECORDER
+      if (device.recorder_ != nullptr && device.recorder_->is_reading())
+        device.recorder_->finish();
+#endif
       if (this->exchange_.step == Step::STEP_ANSWER) {
         // It acknowledged the last request, but its answer did not come, or showed that nothing had changed
         this->report_failure_(device, LOG_STR_LITERAL("it did not carry out a request"));
