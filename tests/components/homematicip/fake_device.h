@@ -46,6 +46,7 @@ struct FakeDevice {
   }
   virtual void receive(const Bytes &packet, uint32_t now);
   void loop(uint32_t now);
+  void request_pairing(uint32_t at);
   Frame pairing_request() const;
   void receive_pairing(const Frame &frame, uint32_t now);
   void unpair(const Bytes &message, const Frame &frame, uint32_t now);
@@ -112,6 +113,7 @@ struct Radio : public packet_interface::PacketInterface {
   Radio() : PacketInterface(Frame::MAX_SIZE) {}
   bool send_to_interface(const packet_interface::PacketBuffer &data,
                          const packet_interface::PacketMetaData & /*meta_data*/) override {
+    this->now = millis();  // The hub waits before it replies
     if (this->jammed || this->is_busy())
       return false;
     Bytes packet(data.size());
@@ -288,11 +290,15 @@ inline void FakeDevice::unpair(const Bytes &message, const Frame &frame, uint32_
   this->next_request = now + 3500;
 }
 
+inline void FakeDevice::request_pairing(uint32_t at) {
+  this->radio.waiting.emplace_back(at, to_packet(this->pairing_request()));
+}
+
 inline void FakeDevice::loop(uint32_t now) {
   if (!this->paired) {
     if (this->next_request != 0 && now >= this->next_request) {
       this->next_request = now + 10000;
-      this->radio.waiting.emplace_back(now, to_packet(this->pairing_request()));
+      this->request_pairing(now);
     }
     return;
   }

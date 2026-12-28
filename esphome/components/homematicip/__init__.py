@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import hmac
 
-from esphome import automation
+from esphome import automation, preferences
 import esphome.codegen as cg
 from esphome.components import time
 from esphome.components.packet_interface import (
@@ -146,7 +146,7 @@ CONFIG_SCHEMA = cv.Schema(
         cv.GenerateID(): cv.declare_id(HomematicIP),
         cv.GenerateID(CONF_PACKET_INTERFACE): cv.use_id(PacketInterface),
         cv.GenerateID(CONF_TIME_ID): cv.use_id(time.RealTimeClock),
-        cv.Required(CONF_NETWORK_KEY): cv.sensitive(cv.bind_key),
+        cv.Required(CONF_NETWORK_KEY): cv.bind_key(name="Network key"),
         cv.Required(CONF_DEVICES): cv.All(
             cv.ensure_list(
                 cv.typed_schema(_DEVICE_SCHEMAS, key=CONF_MODEL, lower=True)
@@ -184,6 +184,7 @@ async def to_code(config: ConfigType) -> None:
     hub = await cg.new_component(
         config, interface, clock, HexInt(address), cg.ArrayInitializer(*network_key)
     )
+    preferences.reserve_preferences(1, 4, in_flash=True)
     for device in config[CONF_DEVICES]:
         model = MODELS[device[CONF_MODEL]]
         var = cg.new_Pvariable(
