@@ -29,7 +29,8 @@ enum class Task : uint8_t {
   TASK_READ_SETTINGS = 128,
 };
 
-using Command = StaticVector<uint8_t, 6>;
+// Room for a level with the time until it is reached and the time it lasts
+using Command = StaticVector<uint8_t, 8>;
 
 /// What a device reports: values, each of a type and from a channel.
 struct Status {
