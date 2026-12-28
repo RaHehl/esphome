@@ -22,37 +22,43 @@ enum class Content : uint8_t {
 };
 
 /// A frame as the radio sends it, except for the scrambling. It has 3 bytes of flags, the source and the destination.
-/// An encrypted frame goes on with a counter and an integrity code. The payload is last. An acknowledgement is only its
-/// destination and its source, as in the acknowledged frame.
+/// An encrypted frame goes on with a counter and an integrity code. The payload is last. An acknowledgement is only the
+/// two addresses, copied from the frame that it answers, so its destination comes first. See
+/// https://github.com/FrameShiftLab/hmip-protocol-specs for more.
 class Frame {
  public:
   static constexpr size_t MAX_SIZE = 61;
 
   Frame() = default;
   static Frame acknowledgement(const Frame &frame);
-  // Both take only what fits: up to 52 bytes, or 44 if encrypted
+  // Both give no frame if the payload does not fit: it has up to 52 bytes, or 44 if encrypted
   static Frame plain(uint32_t source, uint32_t destination, Content content, std::span<const uint8_t> payload) {
     return Frame(static_cast<uint8_t>(content), source, destination, HEADER_SIZE, payload);
   }
+  /// The counter is part of the nonce, so never use one twice with the same key, not even after a restart.
   static Frame encrypted(uint32_t source, uint32_t destination, Content content, std::span<const uint8_t> payload,
                          uint32_t counter, const Key &network_key);
 
-  /// Takes a packet from the radio. False for frames that are not meant for direct reception, such as routed ones.
+  /// Takes a packet from the radio. False if its size is wrong or its kind not supported: fragments, cyclic or routed
+  /// frames, and those with a longer integrity code.
   bool decode(std::span<const uint8_t> packet);
-  /// The packet for the radio, written to the buffer.
+  /// The packet for the radio, written to the buffer. Empty if there is no frame.
   std::span<const uint8_t> encode(std::span<uint8_t, MAX_SIZE> buffer) const;
-  /// Decrypts the payload of an encrypted frame. False if the integrity code does not match the key.
+  /// Decrypts the payload. If false, discard the frame: it was not encrypted, was changed, or has another key. A frame
+  /// that someone recorded and sent again passes, so compare its counter with the last one as well.
   bool decrypt(const Key &network_key);
 
   bool is_acknowledgement() const { return this->size_ == ACKNOWLEDGEMENT_SIZE; }
-  bool is_encrypted() const { return (this->data_[0] & SECURITY_MASK) != 0; }
+  // An acknowledgement has no flags, and so no content or counter either
+  bool is_encrypted() const { return !this->is_acknowledgement() && (this->data_[0] & SECURITY_MASK) != 0; }
   /// The sender also acknowledges the frame it received before, instead of sending an acknowledgement of its own.
-  bool acknowledges() const { return (this->data_[1] & FLAG_ACKNOWLEDGES) != 0; }
+  bool acknowledges() const { return !this->is_acknowledgement() && (this->data_[1] & FLAG_ACKNOWLEDGES) != 0; }
   void set_acknowledges() { this->data_[1] |= FLAG_ACKNOWLEDGES; }
   Content content() const { return static_cast<Content>(this->data_[0] & CONTENT_MASK); }
   uint32_t source() const { return this->address_(3); }
   uint32_t destination() const { return this->address_(this->is_acknowledgement() ? 0 : 6); }
   uint32_t counter() const { return encode_value<uint32_t>(&this->data_[COUNTER_OFFSET]); }
+  /// Empty for an acknowledgement.
   std::span<const uint8_t> payload() const;
 
  protected:
@@ -69,13 +75,12 @@ class Frame {
   uint32_t address_(size_t offset) const {
     return encode_uint24(this->data_[offset], this->data_[offset + 1], this->data_[offset + 2]);
   }
-  Nonce nonce_() const;
 
   std::array<uint8_t, MAX_SIZE> data_{};
   uint8_t size_{0};
 };
 
 /// Encrypts data in place and returns the integrity code. Never use a nonce twice with the same key.
-std::array<uint8_t, MIC_SIZE> encrypt(const Key &key, const Nonce &nonce, std::span<uint8_t> data);
+std::array<uint8_t, MIC_SIZE> encrypt(const Key &key, std::span<const uint8_t, 13> nonce, std::span<uint8_t> data);
 
 }  // namespace esphome::homematicip
