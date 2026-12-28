@@ -354,6 +354,7 @@ void HomematicIP::receive_(std::span<const uint8_t> packet, float rssi) {
   if (!frame.decode(packet))
     return;
   const uint32_t now = millis();
+  this->handle_received_(now);
   if (!frame.is_acknowledgement() && !frame.is_encrypted()) {
     this->receive_pairing_request_(frame, now);
     return;
@@ -457,9 +458,17 @@ void HomematicIP::receive_from_device_(Device &device, Frame &frame, float rssi,
   // Also to a repeated frame, as the device missed the first reply. One that cannot be sent would use up a counter.
   if (this->has_airtime_(MAX_REPLY_AIRTIME_MS))
     this->schedule_reply_(this->make_reply_(device, frame), now + REPLY_DELAY_MS);
-  if (repeated)
-    return;
+  if (!repeated)
+    this->received_ = {.device = &device, .frame = frame, .rssi = rssi};
+}
 
+// Entities publish and log what they get, which can take longer than a device waits for its reply
+void HomematicIP::handle_received_(uint32_t now) {
+  if (this->received_.device == nullptr)
+    return;
+  const Received received = std::exchange(this->received_, {});
+  Device &device = *received.device;
+  const Frame &frame = received.frame;
   if (device.is_unpairing_ && is_ready_to_unpair(frame)) {
     if (this->exchange_.device == &device)
       this->exchange_.device = nullptr;
@@ -472,6 +481,7 @@ void HomematicIP::receive_from_device_(Device &device, Frame &frame, float rssi,
     return;
   }
 
+  const uint32_t counter = frame.counter();
   const auto payload = frame.payload();
   // Its confirmation may be lost, but only a device that accepted the key counts from there
   if (confirms_pairing(frame) || (this->pairing_.device == &device && counter >= this->pairing_.counter)) {
@@ -512,7 +522,7 @@ void HomematicIP::receive_from_device_(Device &device, Frame &frame, float rssi,
   this->expect_message_(device);
   device.may_be_reset_ = false;
   device.set_paired_(true);
-  device.publish_contact_(rssi);
+  device.publish_contact_(received.rssi);
   if (frame.acknowledges())
     this->receive_acknowledgement_(device, now);
   if (this->unverified_.has_value() && this->unverified_->source() == frame.source()) {
@@ -776,6 +786,7 @@ void HomematicIP::loop() {
       this->reply_.reset();
     }
   } else {
+    this->handle_received_(now);
     this->continue_exchange_(now);
   }
   if (this->pairing_.device != nullptr && reached(now, this->pairing_.deadline)) {

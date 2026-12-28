@@ -245,9 +245,17 @@ class HomematicIP final : public Component {
     uint32_t counter{UINT32_MAX};  // The device counts from this one if it accepts the key
   };
 
+  /// A message that is handled after the reply to it.
+  struct Received {
+    Device *device{nullptr};
+    Frame frame;
+    float rssi{0};
+  };
+
   void receive_(std::span<const uint8_t> packet, float rssi);
   void receive_pairing_request_(const Frame &frame, uint32_t now);
   void receive_from_device_(Device &device, Frame &frame, float rssi, uint32_t now);
+  void handle_received_(uint32_t now);
   void receive_application_(Device &device, std::span<const uint8_t> message);
   void receive_acknowledgement_(const Device &device, uint32_t now);
 
@@ -292,6 +300,7 @@ class HomematicIP final : public Component {
   std::array<uint16_t, 13> airtime_ms_{};  // Of the current slot and all that are partly in the last hour
   const Key network_key_;
   optional<Frame> reply_;
+  Received received_;
   optional<Frame> unverified_;  // The last message of a sleeping device, which may be a recording
   Exchange exchange_;
   Pairing pairing_{};
