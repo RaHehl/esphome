@@ -7,6 +7,7 @@ from esphome.components import sensor
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_BATTERY_VOLTAGE,
+    CONF_CHANNEL,
     CONF_CURRENT,
     CONF_ENERGY,
     CONF_FREQUENCY,
@@ -26,6 +27,7 @@ from .. import (
     RSSI,
     STATUS,
     STATUS_PUBLISHER,
+    VALVE_SCHEMA,
     final_validate_kind,
     homematicip_ns,
 )
@@ -33,6 +35,7 @@ from .. import (
 DEPENDENCIES = ["homematicip"]
 
 CONF_DEMAND = "demand"
+CONF_VALVE_POSITION = "valve_position"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -113,17 +116,21 @@ CONFIG_SCHEMA = cv.All(
                 kind=sensor.SIGNAL_STRENGTH, entity_category=ENTITY_CATEGORY_DIAGNOSTIC
             ),
             **{cv.Optional(key): reading.schema for key, reading in READINGS.items()},
+            cv.Optional(CONF_VALVE_POSITION): sensor.sensor_schema(
+                kind=sensor.PERCENT
+            ).extend(VALVE_SCHEMA),
         }
     ).extend(DEVICE_SCHEMA),
-    cv.has_at_least_one_key(CONF_SIGNAL_STRENGTH, *READINGS),
+    cv.has_at_least_one_key(CONF_SIGNAL_STRENGTH, *READINGS, CONF_VALVE_POSITION),
 )
 
 
 def _final_validate(config: ConfigType) -> None:
-    for key, reading in READINGS.items():
+    kinds = {key: reading.kind for key, reading in READINGS.items()}
+    for key, kind in (kinds | {CONF_VALVE_POSITION: "valve actuator"}).items():
         if key in config:
             with cv.prepend_path(key):
-                final_validate_kind(reading.kind)(config)
+                final_validate_kind(kind)(config)
 
 
 FINAL_VALIDATE_SCHEMA = _final_validate
@@ -149,4 +156,9 @@ async def to_code(config: ConfigType) -> None:
                 reading.step,
                 reading.offset,
             ),
+        )
+    if (var := await sensors(CONF_VALVE_POSITION, None)) is not None:
+        value = STATUS.find(2, config[CONF_VALVE_POSITION][CONF_CHANNEL])
+        STATUS_PUBLISHER.add(
+            device, homematicip_ns.publish_valve_position(parent_ref(var), value)
         )

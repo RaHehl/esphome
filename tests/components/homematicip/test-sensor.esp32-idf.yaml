@@ -1,6 +1,12 @@
 packages:
   base: !include test.esp32-idf.yaml
 
+homematicip:
+  devices:
+    - id: homematicip_valves
+      number: 7
+      model: hmip-falmot-c8
+
 sensor:
   - platform: homematicip
     homematicip_device_id: homematicip_light
@@ -16,9 +22,19 @@ sensor:
       name: Office light voltage
     frequency:
       name: Office light frequency
+  - platform: homematicip
+    homematicip_device_id: homematicip_valves
+    valve_position:
+      channel: 1
+      name: Living room valve
 
 text_sensor:
   - platform: homematicip
     homematicip_device_id: homematicip_light
     status:
       name: Office light connection
+  - platform: homematicip
+    homematicip_device_id: homematicip_valves
+    valve_state:
+      channel: 8
+      name: Kitchen valve state

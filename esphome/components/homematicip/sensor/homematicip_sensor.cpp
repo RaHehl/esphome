@@ -1,5 +1,7 @@
 #include "homematicip_sensor.h"
 
+#include <cmath>
+
 namespace esphome::homematicip {
 
 bool publish_number(sensor::Sensor *sensor, std::span<const uint8_t> value, uint8_t first_bit, uint8_t bits,
@@ -15,6 +17,13 @@ bool publish_number(sensor::Sensor *sensor, std::span<const uint8_t> value, uint
   if (is_signed)
     steps = static_cast<int32_t>(number << unused) >> unused;
   sensor->publish_state(steps * step + offset);
+  return false;
+}
+
+bool publish_valve_position(sensor::Sensor *sensor, std::span<const uint8_t> value) {
+  static constexpr uint8_t UNKNOWN = 0xFF;
+  if (!value.empty())
+    sensor->publish_state(value[0] == UNKNOWN ? NAN : value[0] * 0.5f);
   return false;
 }
 

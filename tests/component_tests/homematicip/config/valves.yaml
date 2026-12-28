@@ -1,0 +1,22 @@
+packages:
+  base: !include contact.yaml
+
+homematicip:
+  devices:
+    - id: valves
+      number: 2
+      model: hmip-falmot-c8
+
+sensor:
+  - platform: homematicip
+    homematicip_device_id: valves
+    valve_position:
+      channel: 3
+      name: Valve
+
+text_sensor:
+  - platform: homematicip
+    homematicip_device_id: valves
+    valve_state:
+      channel: 8
+      name: Valve state

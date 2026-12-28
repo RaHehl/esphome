@@ -116,5 +116,23 @@ TEST_F(ConnectionTest, PublishesOnlyChanges) {
   EXPECT_EQ(published, 0);
 }
 
+// As recorded, while the device moved its valves one after the other
+TEST(ValveStateTest, ShowsTheStateOfEachValve) {
+  text_sensor::TextSensor sensor;
+  const auto read = [&sensor](const Bytes &status, uint8_t channel) {
+    EXPECT_FALSE(publish_valve_state(&sensor, find_value(status, 6, channel)));
+    return sensor.state;
+  };
+  const Bytes first{0x85, 5,    0x00, 0x80, 6,    1, 0x60, 6,    2, 0x40, 6,    3, 0x40, 6,
+                    4,    0x40, 6,    5,    0x40, 6, 6,    0x40, 6, 7,    0x40, 6, 8,    0x40};
+  EXPECT_EQ(read(first, 1), "Adaption in progress");
+  EXPECT_EQ(read(first, 8), "Waiting for adaption");
+  const Bytes second{0x85, 7, 0x00, 0x80, 2, 1, 0, 6, 1, 0x80, 6, 2, 0x60};
+  EXPECT_EQ(read(second, 1), "Adaption done");
+  EXPECT_EQ(read(second, 3), "Adaption done");  // Not included
+  EXPECT_EQ(read({0x85, 8, 0x00, 0x80, 6, 2, 0xE0, 6, 3, 0x60}, 2), "Adjustment too small");
+  EXPECT_EQ(read({0x85, 9, 0x00, 0x80, 6, 1, 0x00}, 1), "Not available");
+}
+
 }  // namespace esphome::homematicip::testing
 #endif  // USE_HOST

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "esphome/components/homematicip/sensor/homematicip_sensor.h"
+#include "esphome/components/homematicip/status.h"
 
 namespace esphome::homematicip::testing {
 
@@ -42,6 +43,22 @@ TEST(HomematicIPSensor, ReadsAll32Bits) {
 TEST(HomematicIPSensor, PublishesNothingWithoutAValue) {
   EXPECT_TRUE(std::isnan(read({}, 0, 8, false, 1)));
   EXPECT_TRUE(std::isnan(read({1, 2}, 0, 24, false, 1)));
+}
+
+// As recorded, before and after the device moved its only valve
+TEST(HomematicIPSensor, ReadsThePositionOfEachValve) {
+  sensor::Sensor position;
+  const auto read_position = [&position](const Bytes &status, uint8_t channel) {
+    EXPECT_FALSE(publish_valve_position(&position, find_value(status, 2, channel)));
+    return position.state;
+  };
+  const Bytes moved{0x85, 7, 0x00, 0x80, 2, 1, 0, 6, 1, 0x80, 6, 2, 0x60};
+  EXPECT_EQ(read_position(moved, 1), 0);
+  EXPECT_EQ(read_position({0x05, 1, 0x00, 0x80, 6, 1, 0x80, 2, 3, 0x65}, 3), 50.5f);  // Made up
+  EXPECT_EQ(read_position(moved, 2), 50.5f);                                          // Not included
+  const Bytes unknown{0x85, 1,    0x04, 0x80, 2,    1, 0xFF, 2,    2, 0xFF, 2,    3, 0xFF, 2,
+                      4,    0xFF, 2,    5,    0xFF, 2, 6,    0xFF, 2, 7,    0xFF, 2, 8,    0xFF};
+  EXPECT_TRUE(std::isnan(read_position(unknown, 8)));
 }
 
 }  // namespace esphome::homematicip::testing

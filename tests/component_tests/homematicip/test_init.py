@@ -2,11 +2,13 @@
 
 from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
 from esphome import automation, config_validation as cv
 from esphome.components import homematicip
+from esphome.components.homematicip import sensor, text_sensor
 from esphome.config import Config
 from esphome.core import ID
 import esphome.final_validate as fv
@@ -108,3 +110,23 @@ def test_the_contact_reads_the_right_values(
     assert ", 257, 1, true);" in main_cpp
     assert "status.find(3, 0), 0, 8, false, 0.1f, 0)" in main_cpp
     assert "status, ::contact->state_channel()))" in main_cpp
+
+
+# As recorded: the position is a value of type 2, and the state one of type 6
+def test_a_valve_reads_its_own_channel(
+    generate_main: Callable[[str | Path], str],
+    component_config_path: Callable[[str], Path],
+) -> None:
+    main_cpp = generate_main(component_config_path("valves.yaml"))
+    assert ", 592, 1, false);" in main_cpp
+    assert "status.find(2, 3))" in main_cpp
+    assert "status.find(6, 8))" in main_cpp
+
+
+@pytest.mark.parametrize(
+    ("platform", "key"), [(sensor, "valve_position"), (text_sensor, "valve_state")]
+)
+def test_a_valve_needs_its_channel(platform: ModuleType, key: str) -> None:
+    for options in ({}, {"channel": 0}, {"channel": 9}):
+        with pytest.raises(cv.Invalid, match="channel"):
+            platform.CONFIG_SCHEMA({key: {"name": "Valve", **options}})

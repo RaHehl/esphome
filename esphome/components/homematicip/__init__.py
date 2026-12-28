@@ -17,6 +17,7 @@ from esphome.components.packet_interface import (
 from esphome.components.packet_interface.layers import CONF_ADDRESSING, STACK_ORDER
 import esphome.config_validation as cv
 from esphome.const import (
+    CONF_CHANNEL,
     CONF_CODE,
     CONF_DEVICES,
     CONF_ID,
@@ -58,6 +59,7 @@ MODELS = {
     "bosch-door-window-contact": _Model(
         "door/window contact", 257, 1, is_sleeping=True
     ),
+    "hmip-falmot-c8": _Model("valve actuator", 592, 1),
 }
 
 # Any device can be paired as this one, and it makes a report that helps to add a model. As its channels are not known,
@@ -100,6 +102,8 @@ def final_validate_kind(kind: str) -> Callable[[ConfigType], None]:
     return validate
 
 
+# One device moves several valves, each in a channel of its own
+VALVE_SCHEMA = {cv.Required(CONF_CHANNEL): cv.int_range(1, 8)}
 SETTING_SCHEMA = {cv.GenerateID(CONF_SETTING_ID): cv.declare_id(Setting)}
 
 
