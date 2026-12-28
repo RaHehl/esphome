@@ -10,9 +10,15 @@ homematicip:
         - logger.log:
             format: "%s"
             args: [x.c_str()]
+    - id: homematicip_known
+      number: 10
+      model: bosch-shutter-control
+      on_report:
+        - logger.log: Done
 
 button:
   - platform: template
     name: Create a report
     on_press:
       - homematicip.create_report: homematicip_unknown
+      - homematicip.create_report: homematicip_known

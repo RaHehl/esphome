@@ -11,6 +11,7 @@ from esphome.components import homematicip
 from esphome.components.homematicip import sensor, text_sensor
 from esphome.config import Config
 from esphome.core import ID
+from esphome.cpp_generator import MockObjClass
 import esphome.final_validate as fv
 
 KEY = "7E1C93A05BD2468F0E39C7614DB8F225"
@@ -35,17 +36,30 @@ def test_the_model_is_required_and_known() -> None:
         homematicip.CONFIG_SCHEMA({"network_key": KEY, "devices": devices})
 
 
-def test_only_an_unknown_device_makes_a_report() -> None:
-    known = {"number": 1, "model": MODEL, "on_report": [{"delay": "1s"}]}
-    with pytest.raises(cv.Invalid, match="extra keys not allowed"):
-        homematicip.CONFIG_SCHEMA({"network_key": KEY, "devices": [known]})
+@pytest.mark.parametrize(
+    ("model", "options", "cls"),
+    [
+        (MODEL, {}, homematicip.Device),
+        (MODEL, {"on_report": [{"delay": "1s"}]}, homematicip.ReportingDevice),
+        ("other", {"on_report": [{"delay": "1s"}]}, homematicip.ReportingDevice),
+    ],
+)
+def test_a_device_with_on_report_can_make_a_report(
+    model: str, options: dict, cls: MockObjClass
+) -> None:
+    device = {"number": 1, "model": model, **options}
+    config = homematicip.CONFIG_SCHEMA({"network_key": KEY, "devices": [device]})
+    assert config["devices"][0]["id"].type == cls
+
+
+def test_a_report_needs_somewhere_to_go() -> None:
     with pytest.raises(cv.Invalid, match="required key not provided"):
         homematicip.CONFIG_SCHEMA(
             {"network_key": KEY, "devices": [{"number": 1, "model": "other"}]}
         )
     schema = automation.ACTION_REGISTRY["homematicip.create_report"].schema
     [device_id] = schema("light").values()
-    assert device_id.type == homematicip.UnknownDevice
+    assert device_id.type == homematicip.ReportingDevice
 
 
 @pytest.mark.parametrize(

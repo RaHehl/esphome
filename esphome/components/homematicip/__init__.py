@@ -70,7 +70,7 @@ MODELS[OTHER] = _Model("device of an unknown model", 0, 0, is_sleeping=True)
 homematicip_ns = cg.esphome_ns.namespace("homematicip")
 HomematicIP = homematicip_ns.class_("HomematicIP", cg.Component)
 Device = homematicip_ns.class_("Device")
-UnknownDevice = homematicip_ns.class_("UnknownDevice", Device)
+ReportingDevice = homematicip_ns.class_("ReportingDevice", Device)
 Setting = homematicip_ns.class_("Setting")
 Status = homematicip_ns.struct("Status")
 
@@ -118,19 +118,27 @@ def _validate_unique(devices: list[ConfigType]) -> list[ConfigType]:
     return devices
 
 
-_KNOWN_DEVICE_SCHEMA = cv.Schema(
-    {
-        cv.GenerateID(): cv.declare_id(Device),
-        cv.Required(CONF_NUMBER): cv.int_range(1, MAX_DEVICES),
-    }
-)
-_DEVICE_SCHEMAS = dict.fromkeys(MODELS, _KNOWN_DEVICE_SCHEMA) | {
-    OTHER: _KNOWN_DEVICE_SCHEMA.extend(
-        {
-            cv.GenerateID(): cv.declare_id(UnknownDevice),
-            cv.Required(CONF_ON_REPORT): automation.validate_automation(single=True),
-        }
+def _set_class(device: ConfigType) -> ConfigType:
+    if CONF_ON_REPORT in device:
+        device[CONF_ID].type = ReportingDevice
+    return device
+
+
+def _device_schema(on_report: cv.Marker) -> Callable[[ConfigType], ConfigType]:
+    return cv.All(
+        cv.Schema(
+            {
+                cv.GenerateID(): cv.declare_id(Device),
+                cv.Required(CONF_NUMBER): cv.int_range(1, MAX_DEVICES),
+                on_report: automation.validate_automation(single=True),
+            }
+        ),
+        _set_class,
     )
+
+
+_DEVICE_SCHEMAS = dict.fromkeys(MODELS, _device_schema(cv.Optional(CONF_ON_REPORT))) | {
+    OTHER: _device_schema(cv.Required(CONF_ON_REPORT))
 }
 
 CONFIG_SCHEMA = cv.Schema(
@@ -186,7 +194,7 @@ async def to_code(config: ConfigType) -> None:
             model.is_sleeping,
         )
         cg.add(_register_device(hub, var))
-        if device[CONF_MODEL] == OTHER:
+        if CONF_ON_REPORT in device:
             cg.add_define("USE_HOMEMATICIP_RECORDER")
             args = [(cg.std_string, "x")]
             callback = await automation.build_trigger_callback(
@@ -222,6 +230,6 @@ automation.register_apply_action(
 
 automation.register_apply_action(
     "homematicip.create_report",
-    automation.maybe_simple_id({cv.Required(CONF_ID): cv.use_id(UnknownDevice)}),
+    automation.maybe_simple_id({cv.Required(CONF_ID): cv.use_id(ReportingDevice)}),
     automation.ApplyCall("create_report()"),
 )

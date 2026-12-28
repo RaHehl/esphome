@@ -6,6 +6,7 @@
 namespace esphome::homematicip::testing {
 
 static std::vector<std::string> reports;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+static std::vector<uint16_t> values;      // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
 /// Of a type that the component does not know.
 struct NewDevice : public FakeDevice {
@@ -20,8 +21,11 @@ class RecorderTest : public AccessPointTest {
   void create() override {
     reports.clear();
     this->radio_.devices = {&this->unknown_};
-    this->device_ = std::make_unique<UnknownDevice>(DEVICE, 0, 0, true);
+    this->device_ =
+        std::make_unique<ReportingDevice>(DEVICE, this->type_, this->type_ != 0 ? 3 : 0, this->is_sleeping_);
     this->device_->set_on_report([](const std::string &report) { reports.push_back(report); });
+    this->setting_ = std::make_unique<Setting>(this->device_.get(), 3, 1, 7, 1);
+    this->setting_->set_value_publisher([](uint16_t value) { values.push_back(value); });
     this->hub_->register_device(this->device_.get());
   }
   void pair_and_use_() {
@@ -45,7 +49,10 @@ class RecorderTest : public AccessPointTest {
   static bool contains(const std::string &report, const char *text) { return report.find(text) != std::string::npos; }
 
   NewDevice unknown_{this->radio_};
-  std::unique_ptr<UnknownDevice> device_;
+  std::unique_ptr<ReportingDevice> device_;
+  std::unique_ptr<Setting> setting_;
+  uint32_t type_{0};
+  bool is_sleeping_{true};
   bool is_late_{true};
 };
 
@@ -208,8 +215,8 @@ TEST_F(RecorderTest, ThereIsAReportEvenWithoutTheDevice) {
   EXPECT_TRUE(contains(this->report_(), "type 258,"));
 }
 
-// As if it was paired before as a device of another model
-TEST_F(RecorderTest, NeedsToSeeHowTheDeviceIsPaired) {
+// As if it was paired before it was to make reports
+TEST_F(RecorderTest, NeedsToKnowTheType) {
   this->pair_and_use_();
   this->run_(10000);
   auto about =
@@ -222,6 +229,55 @@ TEST_F(RecorderTest, NeedsToSeeHowTheDeviceIsPaired) {
   const size_t sent = this->radio_.sent.size();
   EXPECT_EQ(this->report_(), "Pair the device first\n");
   EXPECT_EQ(this->radio_.sent.size(), sent);
+
+  this->unknown_.memory[{0, 0, 1}] = 5;
+  this->type_ = 258;
+  this->is_sleeping_ = false;
+  this->restart_();
+  this->run_(10000);
+  std::string report = this->report_();
+  EXPECT_TRUE(contains(report, "type 258, firmware 0.0.0, mode 0000\n")) << report;
+  EXPECT_TRUE(contains(report, "80020100\n")) << report;
+  EXPECT_TRUE(contains(report, "\n0/0 0105\n")) << report;
+
+  this->is_sleeping_ = true;
+  this->restart_();
+  this->unknown_.report();
+  this->run_(10000);
+  report = this->report_();
+  EXPECT_TRUE(contains(report, "type 258, firmware 0.0.0, mode 0400\n")) << report;
+  EXPECT_TRUE(contains(report, "not read\n")) << report;
+}
+
+// A shutter reads its running times after a calibration
+TEST_F(RecorderTest, WhatIsReadForAnEntityIsNoReport) {
+  this->type_ = 258;
+  this->is_sleeping_ = false;
+  this->pair_and_use_();
+  this->unknown_.memory[{3, 1, 7}] = 9;
+  int requests = 0;
+  this->unknown_.read_answer = [&requests](const Bytes & /*message*/) {
+    requests++;
+    return Bytes{};
+  };
+  values.clear();
+  this->device_->read_settings(3, 1);
+  this->run_(10000);
+  EXPECT_EQ(requests, 1);
+  EXPECT_EQ(values, (std::vector<uint16_t>{9}));
+  values.clear();
+  const std::string report = this->report_();
+  EXPECT_TRUE(contains(report, "value\n3/1 0709\n\n") || report.ends_with("value\n3/1 0709\n")) << report;
+  EXPECT_EQ(values, (std::vector<uint16_t>{9}));
+}
+
+TEST_F(RecorderTest, KeepsTheVersionOfAKnownModel) {
+  this->type_ = 258;
+  this->is_sleeping_ = false;
+  this->pair_and_use_();
+  this->restart_();
+  this->run_(10000);
+  EXPECT_TRUE(contains(this->report_(), "type 258, firmware 1.22.8, mode 0003\n"));
 }
 
 TEST_F(RecorderTest, MakesTheReportIfTheDeviceIsUnpaired) {

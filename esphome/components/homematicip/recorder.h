@@ -14,13 +14,14 @@
 
 namespace esphome::homematicip {
 
-/// Collects what a device of an unknown model sends, and its settings. The report helps to add support for it. It
+/// Collects what a device sends, and its settings. The report helps to add support for it. It
 /// contains no keys, and not the number of the device.
 class Recorder final {
  public:
   void set_on_report(void (*callback)(const std::string &)) { this->on_report_ = callback; }
 
-  void setup(uint32_t preference);
+  /// The type is 0 if the model is not known.
+  void setup(uint32_t preference, uint32_t type, bool is_sleeping);
   /// What the device tells about itself when it asks to be paired.
   void add_request(const PairingRequest &request);
   /// A device with a battery hears nothing most of the time. Without a type, the request was not seen.

@@ -189,10 +189,10 @@ class Device {
 };
 
 #ifdef USE_HOMEMATICIP_RECORDER
-/// Any device can be paired as this one, as it has no type.
-class UnknownDevice final : public Device {
+/// Can make a report, which helps to add support for more of what it does.
+class ReportingDevice final : public Device {
  public:
-  UnknownDevice(uint32_t address, uint32_t type, uint8_t channel, bool is_sleeping)
+  ReportingDevice(uint32_t address, uint32_t type, uint8_t channel, bool is_sleeping)
       : Device(address, type, channel, is_sleeping) {
     this->recorder_ = &this->own_recorder_;
   }

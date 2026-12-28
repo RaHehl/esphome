@@ -14,9 +14,12 @@ static constexpr uint8_t MAX_CHANNEL = 40;  // A device answers also if it has l
 // Limits the airtime and the size of the report
 static constexpr uint8_t MAX_REQUESTS = 120;
 
-void Recorder::setup(uint32_t preference) {
+void Recorder::setup(uint32_t preference, uint32_t type, bool is_sleeping) {
   this->preference_ = global_preferences->make_preference<About>(preference, true);
   this->preference_.load(&this->about_);
+  // It may have been paired before it was to make reports, so its version is not known
+  if (type != 0 && this->about_.type != type)
+    this->about_ = {.type = type, .version = {}, .mode = {is_sleeping ? HAS_BATTERY : uint8_t{0}, 0}};
 }
 
 void Recorder::add_request(const PairingRequest &request) {

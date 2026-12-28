@@ -148,7 +148,7 @@ bool Device::publish_(std::span<const uint8_t> message, bool is_answer) {
 }
 
 #ifdef USE_HOMEMATICIP_RECORDER
-void UnknownDevice::create_report() {
+void ReportingDevice::create_report() {
   if (this->own_recorder_.is_reading()) {
     ESP_LOGW(TAG, "The last report is not ready yet");
     return;
@@ -182,7 +182,8 @@ void HomematicIP::setup() {
     device->unlinked_buttons_ = device->buttons_;  // Some may be new in the configuration
 #ifdef USE_HOMEMATICIP_RECORDER
     if (device->recorder_ != nullptr)
-      device->recorder_->setup(fnv1_hash("homematicip_recorder") ^ device->address_);
+      device->recorder_->setup(fnv1_hash("homematicip_recorder") ^ device->address_, device->type_,
+                               device->is_sleeping_);
 #endif
     // At its first start, this board may have replaced another one. After that, asking those that are not paired would
     // only take airtime.
@@ -547,16 +548,16 @@ void HomematicIP::receive_application_(Device &device, std::span<const uint8_t> 
   } else if (is_answer && task == Task::TASK_COMMAND) {
     device.request_(Task::TASK_STATUS);  // This answer does not show what the command did
   }
+  if (type == TYPE_CONFIGURATION && message[2] == device.read_channel_)
+    this->receive_settings_(device, message);
   // An ignored command is sent again after the timeout, as the device may be busy
   if (is_answer && !is_ignored) {
     this->finish_exchange_(type != TYPE_ANSWER || message[2] < ANSWER_ERROR);
 #ifdef USE_HOMEMATICIP_RECORDER
-    if (task == Task::TASK_READ_SETTINGS && device.recorder_ != nullptr)
+    if (task == Task::TASK_READ_SETTINGS && device.recorder_ != nullptr && device.recorder_->is_reading())
       this->record_settings_(device, message);
 #endif
   }
-  if (type == TYPE_CONFIGURATION && message[2] == device.read_channel_)
-    this->receive_settings_(device, message);
   if (type == TYPE_BUTTON && device.button_publisher_ != nullptr) {
     // The device sends a press again if it missed the answer
     const uint32_t now = millis();
