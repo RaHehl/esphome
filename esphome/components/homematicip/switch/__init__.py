@@ -8,22 +8,25 @@ from .. import (
     DEVICE_SCHEMA,
     STATUS,
     STATUS_PUBLISHER,
-    final_validate_kind,
     homematicip_ns,
 )
+from ..plug import PLUG_SCHEMA, final_validate_relay, new_plug_settings
 
 DEPENDENCIES = ["homematicip"]
 
 HomematicIPSwitch = homematicip_ns.class_("HomematicIPSwitch", switch.Switch)
 
 # The device keeps its state, so there is nothing to restore
-CONFIG_SCHEMA = switch.switch_schema(
-    HomematicIPSwitch, default_restore_mode="DISABLED"
-).extend(DEVICE_SCHEMA)
-FINAL_VALIDATE_SCHEMA = final_validate_kind("relay")
+CONFIG_SCHEMA = (
+    switch.switch_schema(HomematicIPSwitch, default_restore_mode="DISABLED")
+    .extend(DEVICE_SCHEMA)
+    .extend(PLUG_SCHEMA)
+)
+FINAL_VALIDATE_SCHEMA = final_validate_relay
 
 
 async def to_code(config: ConfigType) -> None:
     device = await cg.get_variable(config[CONF_HOMEMATICIP_DEVICE_ID])
     var = await switch.new_switch(config, device)
     STATUS_PUBLISHER.add(device, parent_ref(var).on_status(STATUS))
+    await new_plug_settings(config, device)

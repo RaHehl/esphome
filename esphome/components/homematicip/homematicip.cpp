@@ -310,7 +310,11 @@ Frame HomematicIP::make_task_(Device &device, Task task) {
     message = {ANSWER_REQUESTED | TYPE_COMMAND, ++device.sequence_, COMMAND_SET_LEVEL,
                static_cast<uint8_t>(device.sent_index_ + 1), device.sent_level_};
   } else {
-    message = {ANSWER_REQUESTED | TYPE_STATUS_REQUEST, ++device.sequence_, device.channel_};
+    message = {ANSWER_REQUESTED | TYPE_STATUS_REQUEST, ++device.sequence_,
+               static_cast<uint8_t>(std::countr_zero(device.unasked_channels_))};
+    device.unasked_channels_ &= device.unasked_channels_ - 1;  // Without the lowest bit
+    if (device.unasked_channels_ != 0)
+      device.requested_ |= static_cast<uint16_t>(Task::TASK_STATUS);
   }
   return this->seal_(device, Content::CONTENT_APPLICATION, message);
 }
@@ -839,7 +843,7 @@ void HomematicIP::continue_exchange_(uint32_t now) {
 }
 
 void HomematicIP::loop() {
-  const uint32_t now = App.get_loop_component_start_time();
+  const uint32_t now = millis();  // Not the start of this pass, as a message may have arrived since
   if (!this->pairing_reply_.has_value()) {
     this->continue_exchange_(now);
   } else if (reached(now, this->pairing_reply_at_)) {

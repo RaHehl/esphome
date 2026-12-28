@@ -9,6 +9,8 @@ from .. import (
     BUTTON_PUBLISHER,
     CONF_HOMEMATICIP_DEVICE_ID,
     DEVICE_SCHEMA,
+    MODELS,
+    final_model,
     final_validate_kind,
     homematicip_ns,
 )
@@ -20,7 +22,15 @@ CONFIG_SCHEMA = (
     .extend(DEVICE_SCHEMA)
     .extend({cv.Required(CONF_CHANNEL): cv.int_range(min=1, max=2)})
 )
-FINAL_VALIDATE_SCHEMA = final_validate_kind("relay")
+
+
+def _final_validate(config: ConfigType) -> None:
+    final_validate_kind("relay")(config)
+    if config[CONF_CHANNEL] >= MODELS[model := final_model(config)].channel:
+        raise cv.Invalid(f"'{model}' does not have this button", path=[CONF_CHANNEL])
+
+
+FINAL_VALIDATE_SCHEMA = _final_validate
 
 
 async def to_code(config: ConfigType) -> None:

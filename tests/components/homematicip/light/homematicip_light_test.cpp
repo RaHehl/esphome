@@ -195,5 +195,17 @@ TEST_F(LightTest, IsOffAfterALostCommandToAnUnknownLamp) {
   EXPECT_FALSE(this->is_on_());
 }
 
+// As recorded from a plug, which has one button and so all other channels one lower
+TEST(HomematicIPRelay, FindsTheStateOfAPlug) {
+  const Device plug{DEVICE, 273, 2};
+  Bytes message{0x05, 0x0A, 0x02, 0x80, 8, 2, 0, 3, 0, 4, 0, 5, 0};
+  EXPECT_EQ(find_relay_state(&plug, {.message = message}), false);
+  message[6] = 0x42;
+  EXPECT_EQ(find_relay_state(&plug, {.message = message}), true);
+  EXPECT_EQ(plug.command_channel(), 3);
+  const Bytes meter{0x05, 0x0B, 0, 0x80, 9, 6, 0, 0x14, 0xA1, 0, 0, 0, 0, 0x8B, 0x2F, 0xFE};
+  EXPECT_EQ((Status{.message = meter}).find(9, plug.state_channel() + 4).size(), 10u);
+}
+
 }  // namespace esphome::homematicip::testing
 #endif  // USE_HOST

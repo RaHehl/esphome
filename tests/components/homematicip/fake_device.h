@@ -35,6 +35,11 @@ struct FakeDevice {
   virtual ~FakeDevice() = default;
   /// The flags and values of a status, without its number.
   virtual Bytes status() = 0;
+  /// The answer when it is asked for the state of a channel.
+  virtual Bytes channel_status(uint8_t channel) {
+    EXPECT_EQ(channel, this->state_channel);
+    return this->status();
+  }
   /// Carries out a command. Returns the flags and values of the answer.
   /// Without them, the device only confirms it, a bit later.
   virtual Bytes command(const Bytes &command, uint32_t now) = 0;
@@ -367,10 +372,10 @@ inline void FakeDevice::receive(const Bytes &packet, uint32_t now) {
     ASSERT_GT(payload.size(), 2u);
   this->commands += is_command;
   if (will_answer) {
-    if (is_status_request) {
-      ASSERT_EQ(payload, (Bytes{kind, number, this->state_channel}));
-    }
-    Bytes message = is_command ? this->command(Bytes(payload.begin() + 2, payload.end()), now) : this->status();
+    if (is_status_request)
+      ASSERT_EQ(payload.size(), 3u);
+    Bytes message =
+        is_command ? this->command(Bytes(payload.begin() + 2, payload.end()), now) : this->channel_status(payload[2]);
     if (message.empty()) {
       this->radio.waiting.emplace_back(now + 10, to_packet(Frame::acknowledgement(frame)));
       this->plan.push_back({now + 60, {0x02, number, 0}});

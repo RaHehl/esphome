@@ -40,7 +40,9 @@ CONF_VALVE_POSITION = "valve_position"
 
 @dataclass(frozen=True, kw_only=True)
 class _Reading:
-    """A number in a status: the type and channel of the value, and its bits, counted from the start of the value."""
+    """A number in a status: the type of the value and its channel, counted from the one that reports the state, and its
+    bits, counted from the start of the value.
+    """
 
     kind: str
     schema: cv.Schema
@@ -55,7 +57,7 @@ class _Reading:
 
 def _meter(sensor_kind: sensor.SensorKind, decimals: int, **kwargs: Any) -> _Reading:
     schema = sensor.sensor_schema(kind=sensor_kind, accuracy_decimals=decimals)
-    return _Reading(kind="relay", schema=schema, type=9, channel=7, **kwargs)
+    return _Reading(kind="relay", schema=schema, type=9, channel=4, **kwargs)
 
 
 READINGS = {
@@ -74,7 +76,7 @@ READINGS = {
             entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
         ),
         type=3,
-        channel=0,
+        channel=-1,
         first_bit=0,
         bits=8,
         step=0.1,
@@ -83,7 +85,7 @@ READINGS = {
         kind="thermostat",
         schema=sensor.sensor_schema(kind=sensor.TEMPERATURE),
         type=1,
-        channel=1,
+        channel=0,
         first_bit=0,
         bits=16,
         step=0.1,
@@ -93,7 +95,7 @@ READINGS = {
         kind="thermostat",
         schema=sensor.sensor_schema(kind=sensor.HUMIDITY, accuracy_decimals=0),
         type=1,
-        channel=1,
+        channel=0,
         first_bit=16,
         bits=8,
         step=1,
@@ -102,7 +104,7 @@ READINGS = {
         kind="thermostat",
         schema=sensor.sensor_schema(kind=sensor.PERCENT),
         type=2,
-        channel=8,
+        channel=7,
         first_bit=0,
         bits=8,
         step=0.5,
@@ -144,7 +146,12 @@ async def to_code(config: ConfigType) -> None:
     for key, reading in READINGS.items():
         if (var := await sensors(key, None)) is None:
             continue
-        value = STATUS.find(reading.type, reading.channel)
+        channel = cg.RawExpression(f"{device.state_channel()} + {reading.channel}")
+        if (
+            reading.kind == "relay"
+        ):  # An answer about the relay does not include the meter
+            cg.add(device.add_status_channel(channel))
+        value = STATUS.find(reading.type, channel)
         STATUS_PUBLISHER.add(
             device,
             homematicip_ns.publish_number(

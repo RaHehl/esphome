@@ -47,14 +47,16 @@ MAX_PACKET_SIZE = 61
 class _Model:
     kind: str  # An entity works with all models of its kind
     type: int  # The log shows it when a device asks to be paired
-    channel: int  # Reports the state. The next one takes the commands.
+    channel: int  # Reports the state. The next one takes the commands, those before it are the buttons.
     is_sleeping: bool = False  # Only listens for a moment after it sent something
+    is_plug: bool = False
 
 
 # To add a model, see in the verbose log what the device sends
 MODELS = {
     "bosch-room-thermostat": _Model("thermostat", 397, 1),
     "bosch-light-control": _Model("relay", 355, 3),
+    "bosch-smart-plug": _Model("relay", 273, 2, is_plug=True),
     "bosch-shutter-control": _Model("shutter", 354, 3),
     "bosch-door-window-contact": _Model(
         "door/window contact", 257, 1, is_sleeping=True
@@ -88,11 +90,16 @@ SETTING_VALUE = SETTING_PUBLISHER.param("value")
 _register_device = cg.slot_list("HOMEMATICIP_DEVICE_COUNT", "register_device", DOMAIN)
 
 
+def final_model(config: ConfigType) -> str:
+    """The model of the device that an entity belongs to, for final validation."""
+    return fv.get_declaring_config(config[CONF_HOMEMATICIP_DEVICE_ID])[CONF_MODEL]
+
+
 def final_validate_kind(kind: str) -> Callable[[ConfigType], None]:
     """Final validation for an entity that needs a device of this kind."""
 
     def validate(config: ConfigType) -> None:
-        model = fv.get_declaring_config(config[CONF_HOMEMATICIP_DEVICE_ID])[CONF_MODEL]
+        model = final_model(config)
         if MODELS[model].kind != kind:
             raise cv.Invalid(
                 f"This needs a {kind}, but '{model}' is a {MODELS[model].kind}",

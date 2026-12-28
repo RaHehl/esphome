@@ -1,6 +1,6 @@
 from esphome.automation import parent_ref
 import esphome.codegen as cg
-from esphome.components import climate, number, select, switch
+from esphome.components import climate, number, select
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_INITIAL_OPTION,
@@ -23,6 +23,7 @@ from .. import (
     homematicip_ns,
     new_setting,
 )
+from ..plug import SETTING_SWITCH_SCHEMA, new_setting_switch
 
 AUTO_LOAD = ["number", "select", "switch"]
 DEPENDENCIES = ["homematicip"]
@@ -73,11 +74,7 @@ CONFIG_SCHEMA = (
                 cv.Required(key): _select_schema(options)
                 for key, (_, options) in SELECTS.items()
             },
-            cv.Optional(CONF_CHILD_LOCK): switch.switch_schema(
-                switch.ApplySwitch,
-                default_restore_mode="DISABLED",
-                entity_category=ENTITY_CATEGORY_CONFIG,
-            ).extend(SETTING_SCHEMA),
+            cv.Optional(CONF_CHILD_LOCK): SETTING_SWITCH_SCHEMA,
             cv.Optional(CONF_TEMPERATURE_OFFSET): number.number_schema(
                 number.ApplyNumber,
                 device_class=DEVICE_CLASS_TEMPERATURE,
@@ -104,14 +101,7 @@ async def to_code(config: ConfigType) -> None:
             key, None, options=options, apply="set(index)"
         )
         SETTING_PUBLISHER.add(setting, parent_ref(var).publish_state(SETTING_VALUE))
-    if CONF_CHILD_LOCK in config:
-        setting = new_setting(config[CONF_CHILD_LOCK], device, *CHILD_LOCK)
-        var = await switch.sub_switches(config, parent=setting)(
-            CONF_CHILD_LOCK, None, apply="set(state)"
-        )
-        SETTING_PUBLISHER.add(
-            setting, parent_ref(var).publish_state(SETTING_VALUE != 0)
-        )
+    await new_setting_switch(config, CONF_CHILD_LOCK, device, CHILD_LOCK)
     if CONF_TEMPERATURE_OFFSET in config:
         setting = new_setting(
             config[CONF_TEMPERATURE_OFFSET], device, *TEMPERATURE_OFFSET

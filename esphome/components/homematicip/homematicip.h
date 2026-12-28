@@ -96,10 +96,12 @@ class Device {
  public:
   /// A device that sleeps only listens for a moment after it sent something.
   Device(uint32_t address, uint32_t type, uint8_t channel, bool is_sleeping = false)
-      : address_(address), type_(type), channel_(channel), is_sleeping_(is_sleeping) {}
+      : address_(address), type_(type), status_channels_(1 << channel), channel_(channel), is_sleeping_(is_sleeping) {}
 
   uint8_t state_channel() const { return this->channel_; }
   uint8_t command_channel() const { return this->channel_ + 1; }
+  /// Also asks for the values of this channel, as an answer has only those of similar channels.
+  void add_status_channel(uint8_t channel) { this->status_channels_ |= 1 << channel; }
   /// Sent as soon as possible. Replaces a command that was not sent yet, as a device has only one thing to control.
   template<size_t N> void send_command(const uint8_t (&command)[N]) {
     this->retry_.reset();
@@ -153,9 +155,12 @@ class Device {
   }
   bool publish_(std::span<const uint8_t> message, bool is_answer);
   void request_(Task task) {
-    // A device that sleeps does not answer this, but reports each change
-    if (task != Task::TASK_STATUS || !this->is_sleeping_)
-      this->requested_ |= static_cast<uint16_t>(task);
+    if (task == Task::TASK_STATUS) {
+      if (this->is_sleeping_)
+        return;  // It does not answer this, but reports each change
+      this->unasked_channels_ = this->status_channels_;
+    }
+    this->requested_ |= static_cast<uint16_t>(task);
   }
   /// Those that are to become 0, which must not wait.
   uint8_t closing_levels_() const {
@@ -181,6 +186,8 @@ class Device {
   Setting *sent_setting_{nullptr};  // Each is sent in several steps
   uint16_t sent_value_{0};
   uint16_t requested_{0};
+  uint16_t status_channels_;  // One bit for each channel
+  uint16_t unasked_channels_{0};
   const uint8_t channel_;
   const bool is_sleeping_;
   uint8_t sequence_{0};  // Of the last message to the device, which its answer contains

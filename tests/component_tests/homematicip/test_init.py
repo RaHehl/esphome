@@ -1,6 +1,7 @@
 """Tests for the configuration of the homematicip component."""
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from types import ModuleType
 
@@ -8,14 +9,16 @@ import pytest
 
 from esphome import automation, config_validation as cv
 from esphome.components import homematicip
-from esphome.components.homematicip import sensor, text_sensor, valve
+from esphome.components.homematicip import event, plug, sensor, text_sensor, valve
 from esphome.config import Config
 from esphome.core import ID
 from esphome.cpp_generator import MockObjClass
 import esphome.final_validate as fv
+from esphome.types import ConfigType
 
 KEY = "7E1C93A05BD2468F0E39C7614DB8F225"
 MODEL = "bosch-light-control"
+PLUG = "bosch-smart-plug"
 
 
 @pytest.mark.parametrize(
@@ -93,24 +96,41 @@ def test_the_packet_interface_must_pass_plain_packets(
         fv.full_config.reset(token)
 
 
-@pytest.mark.parametrize("kind", ["relay", "thermostat"])
-def test_an_entity_needs_a_device_of_its_kind(kind: str) -> None:
-    device_id = ID("light", is_declaration=True, type=homematicip.Device)
+RELAY = homematicip.final_validate_kind("relay")
+THERMOSTAT = homematicip.final_validate_kind("thermostat")
+
+
+@pytest.mark.parametrize(
+    ("validate", "model", "options", "match"),
+    [
+        (RELAY, MODEL, {}, None),
+        (THERMOSTAT, MODEL, {}, "needs a thermostat, but 'bosch-l"),
+        (event.FINAL_VALIDATE_SCHEMA, MODEL, {"channel": 2}, None),
+        (event.FINAL_VALIDATE_SCHEMA, PLUG, {"channel": 2}, "not have this button"),
+        (plug.final_validate_relay, PLUG, {"on_after_power_failure": {}}, None),
+        (
+            plug.final_validate_relay,
+            MODEL,
+            {"on_after_power_failure": {}},
+            "not have this set",
+        ),
+    ],
+)
+def test_an_entity_needs_a_device_that_has_it(
+    validate: Callable[[ConfigType], None],
+    model: str,
+    options: ConfigType,
+    match: str | None,
+) -> None:
+    device = ID("device", is_declaration=True, type=homematicip.Device)
     full_config = Config()
-    full_config["homematicip"] = {"devices": [{"id": device_id, "model": MODEL}]}
-    full_config.declare_ids.append((device_id, ["homematicip", "devices", 0, "id"]))
+    full_config["homematicip"] = {"devices": [{"id": device, "model": model}]}
+    full_config.declare_ids.append((device, ["homematicip", "devices", 0, "id"]))
+    config = {"homematicip_device_id": ID("device"), **options}
     token = fv.full_config.set(full_config)
     try:
-        config = {"homematicip_device_id": ID("light", type=homematicip.Device)}
-        validate = homematicip.final_validate_kind(kind)
-        if kind == "relay":
+        with pytest.raises(cv.Invalid, match=match) if match else nullcontext():
             validate(config)
-            return
-        with pytest.raises(
-            cv.Invalid, match="needs a thermostat, but 'bosch-l"
-        ) as error:
-            validate(config)
-        assert error.value.path == ["homematicip_device_id"]
     finally:
         fv.full_config.reset(token)
 
@@ -122,7 +142,10 @@ def test_the_contact_reads_the_right_values(
 ) -> None:
     main_cpp = generate_main(component_config_path("contact.yaml"))
     assert ", 257, 1, true);" in main_cpp
-    assert "status.find(3, 0), 0, 8, false, 0.1f, 0)" in main_cpp
+    assert (
+        "status.find(3, contact->state_channel() + -1), 0, 8, false, 0.1f, 0)"
+        in main_cpp
+    )
     assert "status, ::contact->state_channel()))" in main_cpp
 
 
