@@ -736,6 +736,7 @@ void HomematicIP::fail_exchange_() {
           // It may send other messages instead of an answer. They would lead to the next request, and that to more
           // messages, without an end.
           device.verified_ = true;
+          device.requested_ &= ~static_cast<uint16_t>(Task::TASK_STATUS);  // Nor for its other channels
           this->set_timeout(this->number_(device), STATUS_RETRY_MS, [&device]() {
             device.verified_ = false;
             device.request_(Task::TASK_STATUS);

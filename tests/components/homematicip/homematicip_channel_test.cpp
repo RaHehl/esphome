@@ -76,5 +76,15 @@ TEST_F(ChannelTest, AsksForAllChannelsWhenTheDeviceIsBack) {
   EXPECT_EQ(this->positions_, this->valves_.positions);
 }
 
+TEST_F(ChannelTest, DoesNotAskASilentDeviceForever) {
+  this->pair_(this->valves_);
+  this->valves_.only_acknowledges = true;
+  this->restart_();
+  this->run_(10000);
+  const size_t sent = this->radio_.sent.size();
+  this->run_(10 * 60 * 1000);
+  EXPECT_EQ(this->radio_.sent.size(), sent);
+}
+
 }  // namespace esphome::homematicip::testing
 #endif  // USE_HOST

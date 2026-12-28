@@ -6,8 +6,9 @@
 namespace esphome::homematicip {
 
 /// One of the valves that a device moves. Shows the position that the device wants to reach, as it does not report
-/// where the valve is. Without a thermostat, the device may close a valve some minutes after the last command. That is
-/// a safeguard, so only an automation or a controller should keep it open, by setting the position again.
+/// where the valve is. Without a thermostat, the device may close a valve some minutes after the last command. An
+/// automation or a controller has to keep it open by setting the position again. This component does not do that, so
+/// that the valve still closes if they fail.
 class HomematicIPValve final : public valve::Valve {
  public:
   HomematicIPValve(Device *device, uint8_t channel) : device_(device), channel_(channel) {
