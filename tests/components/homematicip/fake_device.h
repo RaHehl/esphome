@@ -494,11 +494,11 @@ class AccessPointTest : public ::testing::Test {
     for (uint32_t i = 0; i < ms; i++) {
       delay(1);
       this->radio_.now = millis();
-      const LoopBlockingGuard guard{nullptr, nullptr, this->radio_.now};
       this->radio_.step();
       for (FakeDevice *device : this->radio_.devices)
         device->loop(this->radio_.now);
       App.scheduler.call(this->radio_.now);
+      const LoopBlockingGuard guard{nullptr, nullptr, millis()};  // As in the main loop, after the radio's one
       this->hub_->loop();
       this->loop_entities();
     }
