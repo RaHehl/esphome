@@ -1,0 +1,27 @@
+packages:
+  base: !include test.esp32-idf.yaml
+
+homematicip:
+  devices:
+    - id: homematicip_floor_heating
+      number: 8
+      model: hmip-falmot-c8
+
+valve:
+  - platform: homematicip
+    homematicip_device_id: homematicip_floor_heating
+    id: living_room_valve
+    channel: 1
+    name: Living room
+  - platform: homematicip
+    homematicip_device_id: homematicip_floor_heating
+    channel: 8
+    name: Kitchen
+
+button:
+  - platform: template
+    name: Open half
+    on_press:
+      - valve.control:
+          id: living_room_valve
+          position: 50%

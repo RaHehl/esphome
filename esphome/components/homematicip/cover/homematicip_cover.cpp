@@ -15,7 +15,6 @@ static constexpr uint8_t VALUE_TYPE_CALIBRATED = 13;
 static constexpr uint8_t RUNNING_TIME_LIST = 1;
 // The level, that of the slats, and flags
 static constexpr uint8_t VALUE_TYPE_SHUTTER = 21;
-static constexpr uint8_t LEVEL_UNKNOWN = 0xFF;  // While the device measures how long it takes to move
 static constexpr uint8_t IS_MOVING = 0x80;
 static constexpr uint8_t IS_OPENING = 0x10;
 
@@ -47,7 +46,7 @@ bool HomematicIPCover::on_status(const Status &status) {
     this->device_->read_settings(channel, RUNNING_TIME_LIST);
   const auto value = status.find(VALUE_TYPE_SHUTTER, channel);
   if (!value.empty()) {
-    if (value[0] != LEVEL_UNKNOWN)
+    if (value[0] != LEVEL_UNKNOWN)  // While the device measures how long it takes to move
       this->position = value[0] / static_cast<float>(LEVEL_OPEN);
     this->current_operation = (value[2] & IS_MOVING) == 0    ? cover::COVER_OPERATION_IDLE
                               : (value[2] & IS_OPENING) != 0 ? cover::COVER_OPERATION_OPENING

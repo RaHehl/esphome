@@ -16,19 +16,23 @@
 namespace esphome::homematicip {
 
 /// What the access point sends to a device, the most urgent first. Also used as bits.
-enum class Task : uint8_t {
+enum class Task : uint16_t {
   TASK_NONE = 0,
   TASK_COUNTER = 1,
   TASK_ANSWER = 2,
   TASK_TIME = 4,
   // The device answers the following ones
   TASK_COMMAND = 8,
-  TASK_STATUS = 16,
-  TASK_LINK = 32,
-  TASK_SETTING = 64,
-  TASK_READ_SETTINGS = 128,
+  TASK_LEVEL = 16,
+  TASK_STATUS = 32,
+  TASK_LINK = 64,
+  TASK_SETTING = 128,
+  TASK_READ_SETTINGS = 256,
 };
 
+// Goes on with a channel and its level in steps of 0.5 %
+static constexpr uint8_t COMMAND_SET_LEVEL = 2;
+static constexpr uint8_t LEVEL_UNKNOWN = 0xFF;
 // Room for a level with the time until it is reached and the time it lasts
 using Command = StaticVector<uint8_t, 8>;
 
@@ -101,6 +105,13 @@ class Device {
     this->command_ = StaticVector<uint8_t, N>(std::begin(command), std::end(command));  // It has to fit
     this->request_(Task::TASK_COMMAND);
   }
+  /// For a device that controls something with each of its first 8 channels. Sets it in steps of 0.5 %. Unlike a
+  /// command, a level that is lost is sent later.
+  void set_level(uint8_t channel, uint8_t level) {
+    this->levels_[channel - 1] = level;
+    this->unsent_levels_ |= 1 << (channel - 1);
+    this->request_(Task::TASK_LEVEL);
+  }
   /// To be called when the device may have changed them. There may be more than fit into one answer.
   void read_settings(uint8_t channel, uint8_t list, uint8_t start = 0) {
     this->read_channel_ = channel;
@@ -143,11 +154,18 @@ class Device {
   void request_(Task task) {
     // A device that sleeps does not answer this, but reports each change
     if (task != Task::TASK_STATUS || !this->is_sleeping_)
-      this->requested_ |= static_cast<uint8_t>(task);
+      this->requested_ |= static_cast<uint16_t>(task);
   }
-  bool is_requested_(Task task) const { return (this->requested_ & static_cast<uint8_t>(task)) != 0; }
+  /// Those that are to become 0, which must not wait.
+  uint8_t closing_levels_() const {
+    uint8_t closing = 0;
+    for (uint8_t i = 0; i < this->levels_.size(); i++)
+      closing |= (this->levels_[i] == 0) << i;
+    return closing & this->unsent_levels_;
+  }
+  bool is_requested_(Task task) const { return (this->requested_ & static_cast<uint16_t>(task)) != 0; }
   Task next_task_() const {
-    const uint8_t most_urgent = this->requested_ & -this->requested_;  // The lowest bit
+    const uint16_t most_urgent = this->requested_ & -this->requested_;  // The lowest bit
     return this->requested_ != 0 && !this->verified_ ? Task::TASK_COUNTER : static_cast<Task>(most_urgent);
   }
 
@@ -163,10 +181,14 @@ class Device {
   Setting *settings_{nullptr};      // The first of a list
   Setting *sent_setting_{nullptr};  // Each is sent in several steps
   uint16_t sent_value_{0};
-  uint8_t requested_{0};
+  uint16_t requested_{0};
   uint8_t sequence_{0};  // Of the last message to the device, which its answer contains
   uint8_t buttons_{0};   // One bit for each channel
   uint8_t unlinked_buttons_{0};
+  std::array<uint8_t, 8> levels_{};
+  uint8_t unsent_levels_{0};  // One bit for each, until the device confirms it
+  uint8_t sent_index_{0};
+  uint8_t sent_level_{0};
   uint8_t button_sequence_{0};
   uint8_t setting_step_{0};
   uint8_t read_channel_{0};
@@ -233,7 +255,7 @@ class HomematicIP final : public Component {
     Frame frame;
     uint32_t at{0};  // When to go on if nothing arrives
     Task task{Task::TASK_NONE};
-    uint8_t others{0};  // What else was requested before it. Dropped if the device does not reply.
+    uint16_t others{0};  // What else was requested before it. Dropped if the device does not reply.
     Step step{Step::STEP_SEND};
     uint8_t sends{0};
   };

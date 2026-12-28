@@ -63,6 +63,7 @@ static constexpr uint32_t ANSWER_TIMEOUT_MS = 2500;
 static constexpr uint8_t MAX_SENDS = 4;
 static constexpr uint8_t MAX_FAILURES = 2;
 static constexpr uint32_t STATUS_RETRY_MS = 15 * 60 * 1000;
+static constexpr uint32_t LEVEL_RETRY_MS = 5 * 60 * 1000;
 static constexpr uint32_t ANY_TYPE = 0;
 static constexpr uint32_t MAX_SILENCE_MS = 15 * 60 * 1000;  // Devices that sleep report every 2 or 3 minutes
 
@@ -293,6 +294,12 @@ Frame HomematicIP::make_task_(Device &device, Task task) {
     message = {ANSWER_REQUESTED | TYPE_COMMAND, ++device.sequence_};
     for (const uint8_t byte : device.command_)
       message.push_back(byte);
+  } else if (task == Task::TASK_LEVEL) {
+    const uint8_t closing = device.closing_levels_();
+    device.sent_index_ = std::countr_zero(closing != 0 ? closing : device.unsent_levels_);
+    device.sent_level_ = device.levels_[device.sent_index_];
+    message = {ANSWER_REQUESTED | TYPE_COMMAND, ++device.sequence_, COMMAND_SET_LEVEL,
+               static_cast<uint8_t>(device.sent_index_ + 1), device.sent_level_};
   } else {
     message = {ANSWER_REQUESTED | TYPE_STATUS_REQUEST, ++device.sequence_, device.channel_};
   }
@@ -474,6 +481,7 @@ void HomematicIP::handle_received_(uint32_t now) {
     if (this->exchange_.device == &device)
       this->exchange_.device = nullptr;
     device.requested_ = 0;
+    device.unsent_levels_ = 0;
     device.answers_.clear();
     device.may_be_reset_ = true;
     // This writes to flash, which would delay the reply
@@ -510,6 +518,8 @@ void HomematicIP::handle_received_(uint32_t now) {
       device.request_(Task::TASK_LINK);
     if (device.pending_setting_() != nullptr)
       device.request_(Task::TASK_SETTING);
+    if (device.unsent_levels_ != 0)
+      device.request_(Task::TASK_LEVEL);
     if (this->current_task_(device) == Task::TASK_COUNTER)
       this->finish_exchange_(true);
   }
@@ -556,7 +566,7 @@ void HomematicIP::receive_application_(Device &device, std::span<const uint8_t> 
   if (type == TYPE_STATUS) {
     // Not to a command that still waits
     is_ignored = device.publish_(message, is_answer && !device.is_requested_(Task::TASK_COMMAND));
-  } else if (is_answer && task == Task::TASK_COMMAND) {
+  } else if (is_answer && (task == Task::TASK_COMMAND || task == Task::TASK_LEVEL)) {
     device.request_(Task::TASK_STATUS);  // This answer does not show what the command did
   }
   if (type == TYPE_CONFIGURATION && message[2] == device.read_channel_)
@@ -613,6 +623,14 @@ void HomematicIP::finish_exchange_(bool accepted) {
     if (device.unlinked_buttons_ != 0)
       device.request_(Task::TASK_LINK);
   }
+  if (this->exchange_.task == Task::TASK_LEVEL) {
+    if (device.levels_[device.sent_index_] == device.sent_level_)  // It was not set again in the meantime
+      device.unsent_levels_ &= ~(1 << device.sent_index_);
+    // It was requested as well if the level was changed and changed back in the meantime
+    device.requested_ &= ~static_cast<uint16_t>(Task::TASK_LEVEL);
+    if (device.unsent_levels_ != 0)
+      device.request_(Task::TASK_LEVEL);
+  }
   // Only after everything. A device that replies, but never does what it is told, must not get the command forever.
   if (device.requested_ == 0)
     device.failures_ = 0;
@@ -630,7 +648,7 @@ void HomematicIP::finish_setting_step_(Device &device, bool accepted) {
     setting.finish_(accepted ? optional<uint16_t>(device.sent_value_) : nullopt);
   }
   // It was requested as well if someone set the value again that was just stored
-  device.requested_ &= ~static_cast<uint8_t>(Task::TASK_SETTING);
+  device.requested_ &= ~static_cast<uint16_t>(Task::TASK_SETTING);
   if (device.pending_setting_() != nullptr)
     device.request_(Task::TASK_SETTING);
 }
@@ -699,6 +717,12 @@ void HomematicIP::fail_exchange_() {
       } else {
         this->lose_contact_(device, LOG_STR_LITERAL("no reply"));
       }
+      if (device.unsent_levels_ != 0) {
+        this->set_timeout(this->number_(device), LEVEL_RETRY_MS, [&device]() {
+          if (device.unsent_levels_ != 0)
+            device.request_(Task::TASK_LEVEL);
+        });
+      }
       return;
     }
     device.request_(this->exchange_.task);
@@ -743,11 +767,13 @@ bool HomematicIP::start_exchange_(uint32_t now) {
       continue;
     const bool is_command = device->is_requested_(Task::TASK_COMMAND);
     // A command needs up to 200 ms for all its tries
-    const bool is_urgent = is_command || device->is_requested_(Task::TASK_ANSWER);
+    const bool is_urgent = is_command || device->is_requested_(Task::TASK_ANSWER) ||
+                           (device->is_requested_(Task::TASK_LEVEL) && device->closing_levels_() != 0);
     if (!this->has_airtime_(is_urgent ? MAX_AIRTIME_MS - 200 : MAX_AIRTIME_MS / 2) || !this->prepare_counter_()) {
-      // These would come too late. The device sends a message again that is not answered.
+      // These would come too late. The device sends a message again that is not answered. Levels wait, as only the last
+      // ones count, so that something that sets them all the time leaves airtime for commands.
       for (const Task late : {Task::TASK_ANSWER, Task::TASK_TIME, Task::TASK_COMMAND})
-        device->requested_ &= ~static_cast<uint8_t>(late);
+        device->requested_ &= ~static_cast<uint16_t>(late);
       device->answers_.clear();
       device->setting_step_ = 0;  // The device does not wait that long for the next step
       device->request_(Task::TASK_STATUS);
@@ -758,7 +784,7 @@ bool HomematicIP::start_exchange_(uint32_t now) {
       continue;
     }
     // Making the frame can request the task again
-    const uint8_t others = std::exchange(device->requested_, 0) & ~static_cast<uint8_t>(task);
+    const uint16_t others = std::exchange(device->requested_, 0) & ~static_cast<uint16_t>(task);
     this->exchange_ = {.device = device, .frame = this->make_task_(*device, task), .at = now, .task = task};
     this->exchange_.others = others;
     return true;

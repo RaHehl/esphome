@@ -20,3 +20,9 @@ text_sensor:
     valve_state:
       channel: 8
       name: Valve state
+
+valve:
+  - platform: homematicip
+    homematicip_device_id: valves
+    channel: 5
+    name: Living room

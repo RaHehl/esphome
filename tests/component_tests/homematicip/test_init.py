@@ -8,7 +8,7 @@ import pytest
 
 from esphome import automation, config_validation as cv
 from esphome.components import homematicip
-from esphome.components.homematicip import sensor, text_sensor
+from esphome.components.homematicip import sensor, text_sensor, valve
 from esphome.config import Config
 from esphome.core import ID
 from esphome.cpp_generator import MockObjClass
@@ -135,6 +135,7 @@ def test_a_valve_reads_its_own_channel(
     assert ", 592, 1, false);" in main_cpp
     assert "status.find(2, 3))" in main_cpp
     assert "status.find(6, 8))" in main_cpp
+    assert "HomematicIPValve(valves, 5);" in main_cpp
 
 
 @pytest.mark.parametrize(
@@ -144,3 +145,5 @@ def test_a_valve_needs_its_channel(platform: ModuleType, key: str) -> None:
     for options in ({}, {"channel": 0}, {"channel": 9}):
         with pytest.raises(cv.Invalid, match="channel"):
             platform.CONFIG_SCHEMA({key: {"name": "Valve", **options}})
+        with pytest.raises(cv.Invalid, match="channel"):
+            valve.CONFIG_SCHEMA({"name": "Valve", **options})

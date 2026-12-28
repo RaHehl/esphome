@@ -1,41 +1,7 @@
 #ifdef USE_HOST
-#include "fake_device.h"
+#include "fake_valves.h"
 
 namespace esphome::homematicip::testing {
-
-enum class Confirmation { NONE, FIRST, LAST };
-
-/// Reports all its values when it is asked, as recorded. It confirms the request first, which other devices may do
-/// later or never.
-struct FakeValves : public FakeDevice {
-  FakeValves(Radio &radio, Confirmation confirmation) : FakeDevice(radio, 592), confirmation(confirmation) {
-    this->state_channel = 1;
-  }
-  Bytes status() override {
-    this->requests++;
-    const Bytes values[] = {
-        {2, 1, 0, 2, 2, 0xFF, 2, 3, 0xFF, 2, 4, 0xFF, 2, 5, 0xFF, 2, 6, 0xFF, 2, 7, 0xFF, 2, 8, 0xFF},
-        {6, 1, 0x80, 6, 2, 0xE0, 6, 3, 0xE0, 6, 4, 0xE0, 6, 5, 0xE0, 6, 6, 0xE0, 6, 7, 0xE0, 6, 8, 0xE0},
-        {13, 0, 0},
-    };
-    for (Bytes message : values) {
-      message.insert(message.begin(), {0x85, this->sequence++, 0, 0x4E});
-      this->plan.push_back({this->radio.now + 60, message});
-    }
-    return {};  // Then it confirms the request
-  }
-  Bytes command(const Bytes & /*command*/, uint32_t /*now*/) override { return {}; }
-  void act(uint32_t /*now*/) override {
-    const auto is_confirmation = [](const auto &planned) { return planned.second[0] == 0x02; };
-    if (this->confirmation == Confirmation::NONE) {
-      std::erase_if(this->plan, is_confirmation);
-    } else if (this->confirmation == Confirmation::FIRST) {
-      std::stable_partition(this->plan.begin(), this->plan.end(), is_confirmation);
-    }
-  }
-  Confirmation confirmation;
-  int requests{0};
-};
 
 class ValvesTest : public AccessPointTest, public ::testing::WithParamInterface<Confirmation> {
  public:
