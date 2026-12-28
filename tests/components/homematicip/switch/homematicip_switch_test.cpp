@@ -394,6 +394,8 @@ TEST_F(HomematicIPTest, NoCommandIsLostWhilePairing) {
     this->run_(before);
     this->run_until_paired_();
     this->relay_->control(true);
+    this->run_(250);
+    this->radio_.lose_from_access_point = 4;  // One try may still fail
     this->run_(8000);
     EXPECT_TRUE(this->switch_.relay) << before << " ms after the first command";
   }
@@ -842,7 +844,7 @@ TEST_F(HomematicIPTest, KeepsToTheDutyCycleInAnyHour) {
       at_once += airtime_us(last);
   }
   EXPECT_LE(most, 36000000u);
-  EXPECT_GE(at_once, 30000000u);  // Many devices can need it at the same time
+  EXPECT_GE(at_once, 25000000u);  // Many devices can need it at the same time
   // When there is airtime again, everything is as before
   this->switch_.plan.clear();
   this->run_(3600000);
@@ -863,11 +865,12 @@ TEST_F(HomematicIPTest, CommandsLeaveAirtimeForReplies) {
   }
   for (int i = 0; i < 60; i++) {
     this->radio_.sent.clear();
-    this->switch_.switch_by_hand(i % 2 == 0);
+    this->switch_.send(Content::CONTENT_APPLICATION, {0x85, uint8_t(i), 0x02, 0x80, 8, 3, 0x42}, 0);
     this->run_(100);
     ASSERT_FALSE(this->radio_.sent.empty()) << i;
     this->run_(10000);
   }
+  EXPECT_EQ(this->switch_.answers.size(), 60u);
 }
 
 TEST_F(HomematicIPTest, RepliesLeaveAirtimeForCommands) {

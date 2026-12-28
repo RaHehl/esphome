@@ -75,12 +75,17 @@ static constexpr uint32_t FRAME_OVERHEAD = 15;
 static constexpr uint32_t MAX_AIRTIME_MS = 35700;
 // A device that gets no reply repeats its message for some seconds, and reacts late to its buttons meanwhile
 static constexpr uint32_t RESERVED_FOR_REPLIES_MS = 15000;
+// Some messages need an answer as well, also after too many commands
+static constexpr uint32_t RESERVED_FOR_ANSWERS_MS = 2700;
 // Many devices, or recorded frames, can cause any number of replies and status requests
-static constexpr uint32_t RESERVED_FOR_COMMANDS_MS = 5700;
+static constexpr uint32_t RESERVED_FOR_COMMANDS_MS = 3000;
 static constexpr uint32_t AIRTIME_SLOT_MS = 5 * 60 * 1000;
 
 // The counter limit is written to flash once for so many frames. A restart skips the rest of them.
 static constexpr uint32_t COUNTER_BLOCK = 50;
+
+/// To a message from the device
+static bool is_answer_task(Task task) { return task == Task::TASK_ANSWER || task == Task::TASK_TIME; }
 
 static bool reached(uint32_t now, uint32_t time) { return static_cast<int32_t>(now - time) >= 0; }
 
@@ -363,13 +368,13 @@ bool HomematicIP::can_reply_() {
   this->update_airtime_();
   const uint32_t replies = this->reply_airtime_.used();
   return replies < RESERVED_FOR_REPLIES_MS ||
-         replies + this->request_airtime_.used() < MAX_AIRTIME_MS - RESERVED_FOR_COMMANDS_MS;
+         replies + this->request_airtime_.used() < MAX_AIRTIME_MS - RESERVED_FOR_ANSWERS_MS - RESERVED_FOR_COMMANDS_MS;
 }
 
-bool HomematicIP::can_request_(bool is_command) {
+bool HomematicIP::can_request_(uint32_t reserved_ms) {
   this->update_airtime_();
   const uint32_t requests = this->request_airtime_.used();
-  return requests < MAX_AIRTIME_MS - RESERVED_FOR_REPLIES_MS - (is_command ? 0 : RESERVED_FOR_COMMANDS_MS) &&
+  return requests < MAX_AIRTIME_MS - RESERVED_FOR_REPLIES_MS - reserved_ms &&
          requests + this->reply_airtime_.used() < MAX_AIRTIME_MS;
 }
 
@@ -535,6 +540,7 @@ void HomematicIP::handle_message_(Device &device, const Frame &frame, float rssi
     device.failures_ = 0;  // What was requested meanwhile can be sent now
     if (this->exchange_.device == &device)
       this->fail_exchange_();
+    device.failures_ = 0;  // It did not fail, but was interrupted
     device.verified_ = false;
   }
   if (!device.verified_)
@@ -723,7 +729,7 @@ void HomematicIP::fail_exchange_() {
   Device &device = *std::exchange(this->exchange_.device, nullptr);
   device.setting_step_ = 0;  // It may have restarted
   // Without an answer or the time, the device asks again
-  if (this->exchange_.task != Task::TASK_ANSWER && this->exchange_.task != Task::TASK_TIME) {
+  if (!is_answer_task(this->exchange_.task)) {
     if (++device.failures_ == MAX_FAILURES) {
       // Contact starts again when the device sends something, or with the next command
       device.failures_ = 0;
@@ -796,9 +802,11 @@ bool HomematicIP::start_exchange_(uint32_t now) {
     if (task == Task::TASK_NONE || (task >= Task::TASK_COMMAND && !device->retry_.ready(now)))
       continue;
     const bool is_command = device->is_requested_(Task::TASK_COMMAND);
-    const bool is_urgent = is_command || device->is_requested_(Task::TASK_ANSWER) ||
-                           (device->is_requested_(Task::TASK_LEVEL) && device->closing_levels_() != 0);
-    if (!this->can_request_(is_urgent) || !this->prepare_counter_()) {
+    const bool is_urgent = is_command || (device->is_requested_(Task::TASK_LEVEL) && device->closing_levels_() != 0);
+    uint32_t reserved_ms = 0;
+    if (!is_answer_task(task))
+      reserved_ms = RESERVED_FOR_ANSWERS_MS + (is_urgent ? 0 : RESERVED_FOR_COMMANDS_MS);
+    if (!this->can_request_(reserved_ms) || !this->prepare_counter_()) {
       // These would come too late. The device sends a message again that is not answered. Levels wait, as only the last
       // ones count, so that something that sets them all the time leaves airtime for commands.
       for (const Task late : {Task::TASK_ANSWER, Task::TASK_TIME, Task::TASK_COMMAND})
@@ -837,7 +845,7 @@ void HomematicIP::continue_exchange_(uint32_t now) {
     exchange.step = Step::STEP_SEND;
     exchange.at = now + random_uint32() % ACKNOWLEDGEMENT_TIMEOUT_MS;
   } else {
-    if (exchange.task != Task::TASK_ANSWER && exchange.task != Task::TASK_TIME)
+    if (!is_answer_task(exchange.task))
       exchange.device->verified_ = false;  // It may have forgotten the counter
     this->fail_exchange_();
   }
