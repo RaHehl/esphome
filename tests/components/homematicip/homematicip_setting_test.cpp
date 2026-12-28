@@ -150,6 +150,15 @@ TEST_F(SettingTest, GivesUpIfTheDeviceStopsToAnswer) {
   }
 }
 
+TEST_F(SettingTest, WaitsForADeviceThatIsBusy) {
+  this->memory_.only_acknowledges = true;
+  this->pair_();
+  EXPECT_NE(this->stored_time_(), 0x40B0);
+  this->memory_.only_acknowledges = false;
+  this->run_(16 * 60 * 1000);
+  EXPECT_EQ(this->stored_time_(), 0x40B0);
+}
+
 TEST_F(SettingTest, KeepsTheOldValueIfTheNewOneIsRefused) {
   this->pair_();
   this->memory_.refuses = true;

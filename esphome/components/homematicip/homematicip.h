@@ -176,7 +176,7 @@ class Device {
   uint8_t time_sequence_{0};
   StaticRingBuffer<uint8_t, 4> answers_;  // Sequence numbers of messages to answer, as a button can be pressed again
   uint8_t failures_{0};
-  /// It sent the challenge back since the last failure. Before, frames may be recordings, and it may ignore commands.
+  /// It sent the challenge back. Before, and after a failure, frames may be recordings, and it may ignore commands.
   bool verified_{false};
   /// Someone asked to be paired as this device. If it was the device, it does not reply at its address any more.
   bool may_be_reset_{false};

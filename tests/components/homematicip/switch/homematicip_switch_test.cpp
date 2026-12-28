@@ -541,6 +541,18 @@ TEST_F(HomematicIPTest, KnowsTheStateSoonAfterARestart) {
   this->expect_unique_counters_();
 }
 
+TEST_F(HomematicIPTest, KnowsTheStateOfADeviceThatWasBusy) {
+  this->pair_();
+  this->switch_.relay = true;
+  this->restart_();
+  this->switch_.only_acknowledges = true;
+  this->run_(10000);
+  EXPECT_FALSE(this->relay_->state);
+  this->switch_.only_acknowledges = false;
+  this->run_(16 * 60 * 1000);
+  EXPECT_TRUE(this->relay_->state);
+}
+
 TEST_F(HomematicIPTest, KnowsTheStateWhenTheDeviceIsBack) {
   this->pair_();
   this->switch_.paired = false;  // Out of reach

@@ -62,6 +62,7 @@ static constexpr uint32_t BUSY_TIMEOUT_MS = 500;
 static constexpr uint32_t ANSWER_TIMEOUT_MS = 2500;
 static constexpr uint8_t MAX_SENDS = 4;
 static constexpr uint8_t MAX_FAILURES = 2;
+static constexpr uint32_t STATUS_RETRY_MS = 15 * 60 * 1000;
 static constexpr uint32_t ANY_TYPE = 0;
 static constexpr uint32_t MAX_SILENCE_MS = 15 * 60 * 1000;  // Devices that sleep report every 2 or 3 minutes
 
@@ -684,6 +685,15 @@ void HomematicIP::fail_exchange_() {
         device.recorder_->finish();
 #endif
       if (this->exchange_.step == Step::STEP_ANSWER) {
+        if (this->exchange_.task == Task::TASK_STATUS) {
+          // It may send other messages instead of an answer. They would lead to the next request, and that to more
+          // messages, without an end.
+          device.verified_ = true;
+          this->set_timeout(this->number_(device), STATUS_RETRY_MS, [&device]() {
+            device.verified_ = false;
+            device.request_(Task::TASK_STATUS);
+          });
+        }
         // It acknowledged the last request, but its answer did not come, or showed that nothing had changed
         this->report_failure_(device, LOG_STR_LITERAL("it did not carry out a request"));
       } else {
